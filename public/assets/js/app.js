@@ -508,28 +508,20 @@ export async function getAllAttendances() {
 // --------------------------------------------------------------------------
 // 5. GRADING (PENGAMBILAN NILAI AKHIR) API
 // --------------------------------------------------------------------------
-export function computeFinalGrade(kehadiran = null, nilaiKuis = null, bobotKehadiran = 50, bobotKuis = 50) {
+export function computeFinalGrade(kehadiran = null, nilaiKuis = null, bobotKehadiran = 60, bobotKuis = 40) {
   const hasK = (kehadiran !== null && kehadiran !== undefined && kehadiran !== "" && !isNaN(Number(kehadiran)));
   const hasQ = (nilaiKuis !== null && nilaiKuis !== undefined && nilaiKuis !== "" && !isNaN(Number(nilaiKuis)));
 
-  let finalScore = 0;
-
-  if (hasK && hasQ) {
-    // Kombinasi Kehadiran 1 Semester + Skor Kuis CBT sesuai bobot
-    const k = Number(kehadiran);
-    const q = Number(nilaiKuis);
-    const bk = Number(bobotKehadiran) / 100;
-    const bq = Number(bobotKuis) / 100;
-    finalScore = Math.max(0, Math.min(100, Math.round((k * bk) + (q * bq))));
-  } else if (hasQ) {
-    // Jika rekapan kehadiran belum diinput, gunakan nilai kuis
-    finalScore = Math.max(0, Math.min(100, Math.round(Number(nilaiKuis))));
-  } else if (hasK) {
-    // Jika kuis belum dikerjakan, gunakan nilai kehadiran
-    finalScore = Math.max(0, Math.min(100, Math.round(Number(kehadiran))));
-  } else {
+  if (!hasK && !hasQ) {
     return { finalScore: "-", predikat: "-" };
   }
+
+  // Komponen yang belum terisi (mis. belum CBT atau belum absen) dihitung 0 dalam rumus bobot
+  const k = hasK ? Math.max(0, Math.min(100, Number(kehadiran))) : 0;
+  const q = hasQ ? Math.max(0, Math.min(100, Number(nilaiKuis))) : 0;
+  const bk = Number(bobotKehadiran) / 100;
+  const bq = Number(bobotKuis) / 100;
+  const finalScore = Math.max(0, Math.min(100, Math.round((k * bk) + (q * bq))));
 
   let predikat = "D";
   if (finalScore >= 85) predikat = "A";
@@ -1167,9 +1159,10 @@ export async function saveExamResult(resultData) {
       kehadiran: existing.kehadiran ?? null,
       kehadiranManual: existing.kehadiranManual ?? null,
       nilaiKuis: quizScore,
-      finalScore: finalScore !== "-" ? Number(finalScore) : quizScore,
-      predikat: predikat !== "-" ? predikat : (quizScore >= 85 ? "A" : (quizScore >= 75 ? "B" : (quizScore >= 65 ? "C" : "D"))),
-      catatan: `Hasil Kuis CBT: ${resultData.score}/100 (${resultData.correctCount || 0}/${resultData.totalQuestions || 30} Benar) - ${predikat === 'A' || predikat === 'B' ? 'Tuntas KKM' : 'Perlu Remedial'}`
+      finalScore: finalScore !== "-" ? Number(finalScore) : 0,
+      predikat: predikat !== "-" ? predikat : "D",
+      bobotConfig: "60% Absen + 40% Kuis",
+      catatan: `Absen: ${attVal !== null ? attVal : 'Belum'} • Kuis: ${quizScore} (${resultData.correctCount || 0}/${resultData.totalQuestions || 30} Benar) - ${predikat === 'A' || predikat === 'B' ? 'Tuntas KKM' : 'Perlu Perbaikan'}`
     });
   } catch (err) {
     console.warn("Gagal auto-update rapor:", err);
@@ -1226,7 +1219,8 @@ export async function syncAllGradesFromExam(examId) {
       nilaiKuis: scoreVal,
       finalScore: finalScore,
       predikat: predikat,
-      catatan: `Hasil Kuis CBT: ${scoreVal}/100 (${res.correctCount || 0}/${res.totalQuestions || 30} Benar) - ${predikat === 'A' || predikat === 'B' ? 'Tuntas KKM' : 'Perlu Remedial'}`
+      bobotConfig: "60% Absen + 40% Kuis",
+      catatan: `Absen: ${attVal !== null ? attVal : 'Belum'} • Kuis: ${scoreVal} (${res.correctCount || 0}/${res.totalQuestions || 30} Benar) - ${predikat === 'A' || predikat === 'B' ? 'Tuntas KKM' : 'Perlu Perbaikan'}`
     };
     synced[res.username] = payload;
     tasks.push(() => saveStudentGrade(payload));

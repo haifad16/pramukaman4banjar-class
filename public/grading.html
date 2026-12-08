@@ -131,6 +131,9 @@
         <button id="btnOpenImportModal" class="btn btn-primary" style="font-size: 12.5px; font-weight: 700; background: #0284c7;">
           📥 Tempel Rekapan Absensi Manual
         </button>
+        <a href="tarikan_data.html" class="btn btn-light" style="font-size: 12.5px; font-weight: 700; color: #1e3a8a; border: 1px solid #bfdbfe; text-decoration: none;">
+          🎯 Tarikan Data Nilai Akhir Resmi
+        </a>
         <button id="btnExportExcel" class="btn btn-light" style="font-size: 12.5px; font-weight: 600;">
           📊 Unduh Excel (.xlsx)
         </button>
@@ -195,10 +198,10 @@
         <div style="display: flex; align-items: center; gap: 8px;">
           <label style="font-size: 13px; font-weight: 700; color: #047857;">Bobot Nilai Akhir:</label>
           <select id="weightSelector" class="form-control" style="padding: 7px 12px; border: 1.5px solid #a7f3d0; border-radius: var(--radius-sm); font-size: 13px; font-weight: 700; color: #065f46; background: #ecfdf5;">
-            <option value="50_50" selected>50% Kehadiran 1 Sem + 50% Kuis CBT (Standar)</option>
-            <option value="40_60">40% Kehadiran 1 Sem + 60% Kuis CBT</option>
-            <option value="30_70">30% Kehadiran 1 Sem + 70% Kuis CBT</option>
-            <option value="60_40">60% Kehadiran 1 Sem + 40% Kuis CBT</option>
+            <option value="60_40" selected>60% Absensi + 40% Kuis CBT (Resmi)</option>
+            <option value="50_50">50% Absensi + 50% Kuis CBT (Seimbang)</option>
+            <option value="40_60">40% Absensi + 60% Kuis CBT</option>
+            <option value="30_70">30% Absensi + 70% Kuis CBT</option>
             <option value="0_100">100% Kuis CBT Saja (Tanpa Absen)</option>
             <option value="100_0">100% Kehadiran 1 Semester Saja</option>
           </select>
@@ -378,21 +381,31 @@
       getExamResults,
       syncAllGradesFromExam,
       escapeHtml
-    } from "./assets/js/app.js?v=28";
+    } from "./assets/js/app.js?v=29";
 
     const user = requireAuth(['admin', 'pembina', 'pelatih']);
     if (user) {
       renderTopbar("grading");
     }
 
-    const students = PRAMUKA_SEED_DATA.users.filter(u => u.role === "siswa");
+    const students = PRAMUKA_SEED_DATA.users.filter(u => u.role === "siswa" && !u.username.endsWith("-00"));
     let gradesCache = {};
     let attendanceCache = [];
     let allExams = [];
     let examResults = [];
     let activeExamId = "ALL_BEST";
-    let bobotKehadiran = 50;
-    let bobotKuis = 50;
+    let bobotKehadiran = 60;
+    let bobotKuis = 40;
+
+    function matchesClassGroup(student, selectedClass) {
+      if (!selectedClass || selectedClass === "ALL") return true;
+      const parts = selectedClass.split("-");
+      if (parts.length === 2 && (parts[1] === "PI" || parts[1] === "PA")) {
+        const expectedGender = parts[1] === "PI" ? "P" : "L";
+        return student.tingkat === parts[0] && student.gender === expectedGender;
+      }
+      return student.kelas === selectedClass;
+    }
 
     function pickStudentExamResult(username, examFilterId) {
       const candidates = examResults.filter(r =>
@@ -488,9 +501,7 @@
 
     function renderTable() {
       const selectedClass = classFilter.value;
-      const filtered = selectedClass === "ALL" 
-        ? students 
-        : students.filter(s => s.kelas === selectedClass);
+      const filtered = students.filter(s => matchesClassGroup(s, selectedClass));
 
       studentCountBadge.textContent = `Menampilkan ${filtered.length} Siswa (${selectedClass})`;
       tbody.innerHTML = "";
@@ -749,9 +760,7 @@
       const wb = XLSX.utils.book_new();
       const exportData = [];
 
-      const filtered = classFilter.value === "ALL" 
-        ? students 
-        : students.filter(s => s.kelas === classFilter.value);
+      const filtered = students.filter(s => matchesClassGroup(s, classFilter.value));
 
       const curExam = allExams.find(x => x.id === activeExamId);
 

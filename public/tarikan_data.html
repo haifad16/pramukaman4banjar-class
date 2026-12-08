@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Tarikan Data Presensi Resmi — Pramuka MAN 4 Banjar</title>
+  <title>Tarikan Data Resmi &amp; Nilai Akhir — Pramuka MAN 4 Banjar</title>
   <link rel="icon" href="assets/icons/logo_pramuka_man4banjar.png">
   <!-- Bootstrap 5.3 Framework -->
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous">
@@ -116,25 +116,26 @@
   <!-- Controls Bar -->
   <div class="controls-bar no-print">
     <div>
-      <strong style="font-size: 15px;">Tarikan Data Presensi Resmi Pramuka MAN 4 Banjar</strong>
-      <div style="font-size: 12px; color: #64748b;">Format Resmi Periode November 2026 (113 Siswa &bull; 2 Pelatih &bull; 3 Pembina)</div>
+      <strong style="font-size: 15px;">Tarikan Data Resmi &amp; Nilai Akhir Pramuka MAN 4 Banjar</strong>
+      <div style="font-size: 12px; color: #64748b;">Periode Semester Ganjil 2026/2027 (113 Siswa &bull; Rumus: 60% Absensi + 40% Kuis CBT)</div>
     </div>
-    <div style="display: flex; gap: 8px; align-items: center;">
+    <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
       <select id="docSelector" class="form-control" style="padding: 7px 10px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 12.5px; font-weight: 600;">
-        <option value="ALL">Semua Dokumen (Pelatih &amp; Seluruh Siswa)</option>
+        <option value="NILAI_AKHIR" selected>🎯 Tarikan Data Nilai Akhir (60% Absen + 40% Kuis • 113 Siswa)</option>
+        <option value="ALL">📚 Semua Dokumen (Nilai Akhir + Presensi Pelatih &amp; Siswa)</option>
         <option value="PELATIH">Presensi Pelatih (M. Haifad &amp; Aulia Ika)</option>
-        <option value="X-PI">Siswa Kelas X-PI (Putri)</option>
-        <option value="X-PA">Siswa Kelas X-PA (Putra)</option>
-        <option value="XI-PI">Siswa Kelas XI-PI (Putri)</option>
-        <option value="XI-PA">Siswa Kelas XI-PA (Putra)</option>
-        <option value="XII-PI">Siswa Kelas XII-PI (Putri)</option>
-        <option value="XII-PA">Siswa Kelas XII-PA (Putra)</option>
+        <option value="X-PI">Kelas X-PI (Putri • Nilai Akhir &amp; Presensi)</option>
+        <option value="X-PA">Kelas X-PA (Putra • Nilai Akhir &amp; Presensi)</option>
+        <option value="XI-PI">Kelas XI-PI (Putri • Nilai Akhir &amp; Presensi)</option>
+        <option value="XI-PA">Kelas XI-PA (Putra • Nilai Akhir &amp; Presensi)</option>
+        <option value="XII-PI">Kelas XII-PI (Putri • Nilai Akhir &amp; Presensi)</option>
+        <option value="XII-PA">Kelas XII-PA (Putra • Nilai Akhir &amp; Presensi)</option>
       </select>
       <a href="grading.html" class="btn btn-primary" style="background: #0284c7; text-decoration: none; font-weight: 700;">
-        🎯 Tarikan Nilai Akhir Semester
+        ✏️ Kelola &amp; Edit Nilai Rapor
       </a>
       <button onclick="exportToExcel()" class="btn btn-light">
-        📊 Unduh Excel
+        📊 Unduh Excel (.xlsx)
       </button>
       <button onclick="window.print()" class="btn btn-primary">
         🖨️ Cetak / Print Dokumen
@@ -242,7 +243,12 @@
       </div>
     </div>
 
-    <!-- DOKUMEN SISWA PER KELAS (X-PI, X-PA, XI-PI, XI-PA, XII-PI, XII-PA) -->
+    <!-- DOKUMEN NILAI AKHIR SEMESTER (60% ABSENSI + 40% KUIS CBT) -->
+    <div id="finalGradesDocsContainer">
+      <!-- Generated dynamically by script -->
+    </div>
+
+    <!-- DOKUMEN PRESENSI SISWA PER KELOMPOK (X-PI, X-PA, XI-PI, XI-PA, XII-PI, XII-PA) -->
     <div id="studentDocsContainer">
       <!-- Generated dynamically by script -->
     </div>
@@ -254,23 +260,180 @@
 
   <script type="module">
     import { PRAMUKA_SEED_DATA } from "./assets/js/pramuka-seed-data.js?v=2";
-    import { requireAuth, getAllAttendances, escapeHtml } from "./assets/js/app.js?v=28";
+    import {
+      requireAuth,
+      getAllAttendances,
+      getAllGrades,
+      getExamResults,
+      computeFinalGrade,
+      escapeHtml
+    } from "./assets/js/app.js?v=29";
 
     const user = requireAuth(['admin', 'pembina', 'pelatih']);
     const classes = ["X-PI", "X-PA", "XI-PI", "XI-PA", "XII-PI", "XII-PA"];
+    const officialStudents = PRAMUKA_SEED_DATA.users.filter(
+      u => u.role === "siswa" && !u.username.endsWith("-00")
+    );
     let attendanceMap = {};
+    let gradesMap = {};
+    let bestExamMap = {};
+
+    function getStudentsByGroup(groupCode) {
+      const [tingkat, suffix] = groupCode.split("-");
+      const targetGender = suffix === "PI" ? "P" : "L";
+      return officialStudents.filter(u => u.tingkat === tingkat && u.gender === targetGender);
+    }
+
+    function getStudentScoreRow(s) {
+      const g = gradesMap[`grade_${s.username}`] || {};
+      const bestExam = bestExamMap[s.username] || null;
+
+      const rawAtt = (g.kehadiranManual !== undefined && g.kehadiranManual !== null && g.kehadiranManual !== "")
+        ? g.kehadiranManual
+        : g.kehadiran;
+      const hasAtt = rawAtt !== undefined && rawAtt !== null && rawAtt !== "" && !isNaN(Number(rawAtt));
+      const attNum = hasAtt ? Number(rawAtt) : null;
+
+      let kuisNum = null;
+      if (bestExam && bestExam.score !== undefined && bestExam.score !== null) {
+        kuisNum = Number(bestExam.score);
+      } else if (g.nilaiKuis !== undefined && g.nilaiKuis !== null && g.nilaiKuis !== "" && !isNaN(Number(g.nilaiKuis))) {
+        kuisNum = Number(g.nilaiKuis);
+      }
+
+      const { finalScore, predikat } = computeFinalGrade(attNum, kuisNum, 60, 40);
+      let ket = "-";
+      if (finalScore !== "-") {
+        if (!hasAtt && kuisNum !== null) ket = "Absensi Belum Diinput";
+        else if (hasAtt && kuisNum === null) ket = "Belum CBT (Kuis = 0)";
+        else ket = finalScore >= 75 ? "Tuntas KKM" : "Perlu Perbaikan";
+      }
+      return { attNum, kuisNum, finalScore, predikat, ket };
+    }
 
     async function loadData() {
       if (!user) return;
       try {
-        const attList = await getAllAttendances();
+        const [attList, loadedGrades, loadedResults] = await Promise.all([
+          getAllAttendances().catch(() => []),
+          getAllGrades().catch(() => ({})),
+          getExamResults().catch(() => [])
+        ]);
+
         attList.forEach(a => {
           attendanceMap[a.username] = a;
         });
+        gradesMap = loadedGrades || {};
+
+        (loadedResults || []).forEach(r => {
+          if (!r || !r.username) return;
+          const hasAns = !!(r.answers && Object.keys(r.answers).length > 0);
+          const prev = bestExamMap[r.username];
+          const prevHasAns = !!(prev && prev.answers && Object.keys(prev.answers).length > 0);
+          if (!prev || (hasAns && !prevHasAns) || (hasAns === prevHasAns && Number(r.score || 0) > Number(prev.score || 0))) {
+            bestExamMap[r.username] = r;
+          }
+        });
       } catch (err) {
-        console.warn("Gagal memuat presensi tambahan, menampilkan daftar default:", err);
+        console.warn("Gagal memuat data tambahan:", err);
       }
+
+      renderFinalGradesPages();
       renderStudentPages();
+      applyDocFilter();
+    }
+
+    function renderFinalGradesPages() {
+      const container = document.getElementById("finalGradesDocsContainer");
+      if (!container) return;
+      container.innerHTML = "";
+
+      classes.forEach(cls => {
+        const students = getStudentsByGroup(cls);
+        if (students.length === 0) return;
+
+        const isPutri = cls.includes("PI");
+        const genderLabel = isPutri ? "Penegak Putri" : "Penegak Putra";
+
+        let rowsHtml = "";
+        students.forEach((s, idx) => {
+          const calc = getStudentScoreRow(s);
+          const predColor = calc.predikat === "A" ? "#15803d" : (calc.predikat === "B" ? "#1d4ed8" : (calc.predikat === "C" ? "#b45309" : "#b91c1c"));
+          rowsHtml += `
+            <tr>
+              <td style="text-align: center;">${idx + 1}</td>
+              <td style="font-family: monospace; font-size: 11px;">${escapeHtml(s.username)}</td>
+              <td style="font-weight: 600;">${escapeHtml(s.name)}</td>
+              <td style="text-align: center;">${escapeHtml(s.kelas)}</td>
+              <td style="text-align: center;">${calc.attNum !== null ? calc.attNum : '<span style="color:#94a3b8;">0 (Kosong)</span>'}</td>
+              <td style="text-align: center;">${calc.kuisNum !== null ? calc.kuisNum : '<span style="color:#94a3b8;">0 (Belum CBT)</span>'}</td>
+              <td style="text-align: center; font-weight: 800; color: #0f172a; background: #f8fafc;">${calc.finalScore}</td>
+              <td style="text-align: center; font-weight: 800; color: ${predColor};">${calc.predikat}</td>
+              <td style="font-size: 11px; color: #334155;">${escapeHtml(calc.ket)}</td>
+            </tr>
+          `;
+        });
+
+        const page = document.createElement("div");
+        page.className = "doc-page doc-section";
+        page.setAttribute("data-type", cls);
+        page.setAttribute("data-doc-kind", "NILAI_AKHIR");
+        page.style.marginBottom = "24px";
+
+        page.innerHTML = `
+          <div class="doc-kop">
+            <img src="assets/icons/logo_kemenag.png" alt="Logo Kemenag" class="kop-logo">
+            <div class="kop-text">
+              <h3>KEMENTERIAN AGAMA REPUBLIK INDONESIA</h3>
+              <h4>KANTOR KEMENTERIAN AGAMA KABUPATEN BANJAR</h4>
+              <h2>MADRASAH ALIYAH NEGERI 4 BANJAR</h2>
+              <p>GUGUS DEPAN GERAKAN PRAMUKA PANGKALAN MAN 4 BANJAR (01.095 - 01.096)</p>
+            </div>
+            <img src="assets/icons/logo_pramuka_man4banjar.png" alt="Logo Pramuka" class="kop-logo">
+          </div>
+
+          <h2 class="doc-title">TARIKAN DATA NILAI AKHIR SEMESTER</h2>
+          <h3 class="doc-subtitle">KELOMPOK ${escapeHtml(cls)} (${genderLabel.toUpperCase()}) &bull; ${students.length} SISWA</h3>
+          <p class="doc-info">Semester Ganjil 2026/2027 &bull; Bobot Penilaian: 60% Nilai Absensi + 40% Nilai Kuis CBT (KKM 75)</p>
+
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 36px;">No.</th>
+                <th style="width: 92px;">NIS/Akun</th>
+                <th style="text-align: left;">Nama Lengkap Siswa</th>
+                <th style="width: 68px;">Kelas</th>
+                <th style="width: 82px;">Absensi (60%)</th>
+                <th style="width: 82px;">Kuis CBT (40%)</th>
+                <th style="width: 78px;">Nilai Akhir</th>
+                <th style="width: 64px;">Predikat</th>
+                <th style="width: 120px; text-align: left;">Keterangan</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+
+          <div class="sig-block">
+            <div class="sig-row">
+              <div class="sig-col">
+                <p class="sig-role">${isPutri ? 'Pelatih Ekstrakurikuler Putri' : 'Pelatih Ekstrakurikuler Putra'}</p>
+                <div class="sig-space"></div>
+                <p class="sig-name"><u>${isPutri ? 'Aulia Ika Noorjannah' : 'M. Haifad Ilham'}</u></p>
+                <p class="sig-nip">Pelatih Gudep MAN 4 Banjar</p>
+              </div>
+              <div class="sig-col">
+                <p class="sig-role">${isPutri ? 'Pembina Pramuka Putri' : 'Pembina Pramuka Putra'}</p>
+                <div class="sig-space"></div>
+                <p class="sig-name"><u>${isPutri ? 'Elda Riana Yaslitha, S.Pd.' : 'Fadlan Hidayat, S.Pd.'}</u></p>
+                <p class="sig-nip">${isPutri ? 'NIP 199404082025212011' : 'NIP 198903082019031008'}</p>
+              </div>
+            </div>
+          </div>
+        `;
+        container.appendChild(page);
+      });
     }
 
     function renderStudentPages() {
@@ -278,7 +441,7 @@
       container.innerHTML = "";
 
       classes.forEach(cls => {
-        const students = PRAMUKA_SEED_DATA.users.filter(u => u.role === "siswa" && u.kelas === cls);
+        const students = getStudentsByGroup(cls);
         if (students.length === 0) return;
 
         const isPutri = cls.includes("PI");
@@ -287,24 +450,29 @@
         const page = document.createElement("div");
         page.className = "doc-page doc-section";
         page.setAttribute("data-type", cls);
+        page.setAttribute("data-doc-kind", "PRESENSI");
         page.style.marginTop = "24px";
 
         let rowsHtml = "";
         students.forEach((s, idx) => {
           const att = attendanceMap[s.username];
-          const time = att ? (att.checkInTime || "14:15") : "14:15";
-          const dist = att ? (att.distance || 25) : 25;
+          const calc = getStudentScoreRow(s);
           const sig = att && att.signature 
             ? `<img src="${att.signature}" class="sig-img-preview" alt="Ttd">`
             : `<span style="color: #94a3b8;">${idx + 1}. .........</span>`;
 
+          const attStatus = att
+            ? `Hadir (${escapeHtml(att.checkInTime || "14:15")} WITA)`
+            : (calc.attNum !== null ? `Rekap Absensi: ${calc.attNum}%` : "Belum tercatat");
+
           rowsHtml += `
             <tr>
               <td style="text-align: center;">${idx + 1}</td>
-              <td style="font-family: monospace; font-size: 11px;">${s.username}</td>
-              <td style="font-weight: 600;">${s.name}</td>
-              <td style="text-align: center;">${s.gender}</td>
-              <td style="text-align: center; color: #15803d; font-weight: 600;">Hadir (${time} WITA)</td>
+              <td style="font-family: monospace; font-size: 11px;">${escapeHtml(s.username)}</td>
+              <td style="font-weight: 600;">${escapeHtml(s.name)}</td>
+              <td style="text-align: center;">${escapeHtml(s.kelas)}</td>
+              <td style="text-align: center; color: #15803d; font-weight: 600;">${attStatus}</td>
+              <td style="text-align: center; font-weight: 700;">${calc.finalScore} (${calc.predikat})</td>
               <td style="text-align: center; height: 42px;">${sig}</td>
             </tr>
           `;
@@ -322,19 +490,20 @@
             <img src="assets/icons/logo_pramuka_man4banjar.png" alt="Logo Pramuka" class="kop-logo">
           </div>
 
-          <h2 class="doc-title">DAFTAR HADIR ANGGOTA PRAMUKA PENEGAK</h2>
-          <h3 class="doc-subtitle">KELAS ${cls} (${genderLabel.toUpperCase()})</h3>
-          <p class="doc-info">Latihan Rutin Periode November 2026 &bull; Pangkalan MAN 4 Banjar</p>
+          <h2 class="doc-title">DAFTAR HADIR &amp; NILAI AKHIR PRAMUKA PENEGAK</h2>
+          <h3 class="doc-subtitle">KELAS ${escapeHtml(cls)} (${genderLabel.toUpperCase()}) &bull; ${students.length} SISWA</h3>
+          <p class="doc-info">Latihan Rutin Semester Ganjil 2026/2027 &bull; Pangkalan MAN 4 Banjar</p>
 
           <table>
             <thead>
               <tr>
-                <th style="width: 40px;">No.</th>
-                <th style="width: 100px;">NIS/Akun</th>
+                <th style="width: 38px;">No.</th>
+                <th style="width: 96px;">NIS/Akun</th>
                 <th style="text-align: left;">Nama Lengkap Siswa</th>
-                <th style="width: 50px;">L/P</th>
-                <th style="width: 150px;">Status Kehadiran</th>
-                <th style="width: 130px;">Tanda Tangan</th>
+                <th style="width: 72px;">Kelas</th>
+                <th style="width: 140px;">Status Kehadiran</th>
+                <th style="width: 95px;">Nilai Akhir</th>
+                <th style="width: 120px;">Tanda Tangan</th>
               </tr>
             </thead>
             <tbody>
@@ -364,46 +533,69 @@
       });
     }
 
-    // Filter selector
     const docSelector = document.getElementById("docSelector");
-    docSelector.onchange = () => {
-      const val = docSelector.value;
+
+    function applyDocFilter() {
+      const val = docSelector ? docSelector.value : "NILAI_AKHIR";
       document.querySelectorAll(".doc-section").forEach(sec => {
-        if (val === "ALL" || sec.getAttribute("data-type") === val) {
+        const type = sec.getAttribute("data-type");
+        const kind = sec.getAttribute("data-doc-kind") || type;
+
+        if (val === "ALL") {
           sec.style.display = "block";
+        } else if (val === "NILAI_AKHIR") {
+          sec.style.display = kind === "NILAI_AKHIR" ? "block" : "none";
+        } else if (val === "PELATIH") {
+          sec.style.display = type === "PELATIH" ? "block" : "none";
         } else {
-          sec.style.display = "none";
+          sec.style.display = type === val ? "block" : "none";
         }
       });
-    };
+    }
 
-    // Excel Export
+    if (docSelector) {
+      docSelector.onchange = applyDocFilter;
+    }
+
+    // Excel Export (menyertakan Nilai Absensi, Nilai Kuis, Nilai Akhir 60/40 & per rombel)
     window.exportToExcel = function() {
       if (typeof XLSX === "undefined") {
         alert("Library Export Excel sedang tidak tersedia (cek koneksi internet Anda dan muat ulang halaman).");
         return;
       }
       const wb = XLSX.utils.book_new();
-      const val = docSelector.value;
-      const targetClasses = (val === "ALL" || val === "PELATIH") ? classes : [val];
+      const val = docSelector ? docSelector.value : "NILAI_AKHIR";
+      const targetClasses = (val === "ALL" || val === "NILAI_AKHIR" || val === "PELATIH") ? classes : [val];
 
+      const allSummaryRows = [];
       targetClasses.forEach(cls => {
-        const students = PRAMUKA_SEED_DATA.users.filter(u => u.role === "siswa" && u.kelas === cls);
-        const data = students.map((s, idx) => ({
-          "No": idx + 1,
-          "NIS/Akun": s.username,
-          "Nama Siswa": s.name,
-          "L/P": s.gender,
-          "Kelas": s.kelas,
-          "Status": "Hadir",
-          "Waktu": "14:15 WITA",
-          "Lokasi": "Pangkalan MAN 4 Banjar"
-        }));
-        const ws = XLSX.utils.json_to_sheet(data);
+        const students = getStudentsByGroup(cls);
+        const classRows = students.map((s, idx) => {
+          const calc = getStudentScoreRow(s);
+          const row = {
+            "No": idx + 1,
+            "NIS/Akun": s.username,
+            "Nama Siswa": s.name,
+            "L/P": s.gender,
+            "Kelas": s.kelas,
+            "Absensi 1 Sem (60%)": calc.attNum !== null ? calc.attNum : 0,
+            "Nilai Kuis CBT (40%)": calc.kuisNum !== null ? calc.kuisNum : 0,
+            "Nilai Akhir (60/40)": calc.finalScore,
+            "Predikat": calc.predikat,
+            "Keterangan": calc.ket
+          };
+          allSummaryRows.push({ ...row, "No": allSummaryRows.length + 1, "Kelompok": cls });
+          return row;
+        });
+        const ws = XLSX.utils.json_to_sheet(classRows);
         XLSX.utils.book_append_sheet(wb, ws, cls);
       });
 
-      XLSX.writeFile(wb, `Tarikan_Presensi_Pramuka_MAN4Banjar_${val}.xlsx`);
+      const summarySheet = XLSX.utils.json_to_sheet(allSummaryRows);
+      XLSX.utils.book_append_sheet(wb, summarySheet, "Rekap Nilai Akhir");
+      wb.SheetNames.unshift(wb.SheetNames.pop());
+
+      XLSX.writeFile(wb, `Tarikan_Nilai_Akhir_Pramuka_MAN4Banjar_${val}.xlsx`);
     };
 
     if (user) {
