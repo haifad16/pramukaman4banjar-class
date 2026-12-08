@@ -62,7 +62,8 @@
             </label>
             <input type="text" id="loginIdentifier" class="form-control" list="studentDatalist" placeholder="Ketik nama atau pilih dari daftar..." required>
             <datalist id="studentDatalist"></datalist>
-            <div class="form-text small text-muted">Mendukung autocomplete untuk 113 siswa &amp; dewan pelatih.</div>
+            <div class="form-text small text-muted">Jika ada nama yang sama, pilih kelas atau ID akun (mis. XI-PI-08).</div>
+            <div id="loginMatchBox" class="mt-2" style="display: none;"></div>
           </div>
 
           <div class="mb-3">
@@ -331,20 +332,31 @@
     import { 
       getCurrentUser, 
       loginUser, 
+      findLoginCandidates,
       renderTopbar, 
       startLiveClock,
       syncMasterDataToFirestore,
       getAllAttendances,
       getExamResults,
-      getAllGrades
-    } from "./assets/js/app.js?v=26";
+      getAllGrades,
+      escapeHtml
+    } from "./assets/js/app.js?v=27";
+
+    // Deteksi nama ganda agar datalist selalu menampilkan kelas & ID akun yang berbeda
+    const duplicateNameCounts = new Map();
+    PRAMUKA_SEED_DATA.users.forEach(u => {
+      const k = (u.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      duplicateNameCounts.set(k, (duplicateNameCounts.get(k) || 0) + 1);
+    });
 
     // Setup autocomplete datalist
     const datalist = document.getElementById("studentDatalist");
     if (datalist) {
       PRAMUKA_SEED_DATA.users.forEach(u => {
+        const k = (u.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
         const opt = document.createElement("option");
-        opt.value = u.name;
+        const isDuplicate = (duplicateNameCounts.get(k) || 0) > 1;
+        opt.value = isDuplicate ? `${u.name} • ${u.kelas || 'Gudep'} (${u.username})` : u.name;
         opt.label = `${u.role.toUpperCase()} • ${u.kelas || 'Gudep'} (${u.username})`;
         datalist.appendChild(opt);
       });
@@ -421,9 +433,90 @@
     const canvasEl = document.getElementById("captchaCanvas");
     if (canvasEl) canvasEl.onclick = generateCaptcha;
 
-    // Handle Login Submit
+    // Handle Login Submit & Account Disambiguation
     const loginForm = document.getElementById("loginForm");
     const loginError = document.getElementById("loginError");
+    const loginIdentifierEl = document.getElementById("loginIdentifier");
+    const loginMatchBox = document.getElementById("loginMatchBox");
+
+    function renderLoginMatchUI(candidates, exactUser, fromSubmit = false) {
+      if (!loginMatchBox) return;
+      if (exactUser) {
+        loginMatchBox.style.display = "block";
+        loginMatchBox.innerHTML = `
+          <div class="alert alert-success py-1 px-2 mb-0 small d-flex align-items-center gap-1" style="font-size: 12px;">
+            <span>✓ Akun ditemukan: <b>${escapeHtml(exactUser.name)}</b> &bull; Kelas <b>${escapeHtml(exactUser.kelas || exactUser.role)}</b> (${escapeHtml(exactUser.username)})</span>
+          </div>
+        `;
+        return;
+      }
+
+      if (candidates && candidates.length > 1) {
+        const listToShow = candidates.slice(0, 8);
+        loginMatchBox.style.display = "block";
+        loginMatchBox.innerHTML = `
+          <div class="p-2 rounded border" style="background: #fffbeb; border-color: #fde68a !important;">
+            <div class="fw-bold text-warning-emphasis mb-2" style="font-size: 12px;">
+              ⚠️ Ditemukan ${candidates.length} akun cocok. Klik kelas / akun Anda:
+            </div>
+            <div class="d-grid gap-1">
+              ${listToShow.map(c => `
+                <button type="button" class="btn btn-sm btn-outline-primary text-start fw-semibold btn-pick-account" data-pick="${escapeHtml(`${c.name} • ${c.kelas || 'Gudep'} (${c.username})`)}" style="font-size: 12.5px; background: #fff;">
+                  👤 ${escapeHtml(c.name)} &mdash; <span class="badge bg-primary-subtle text-primary-emphasis">${escapeHtml(c.kelas || c.role)}</span> <small class="text-muted">(${escapeHtml(c.username)})</small>
+                </button>
+              `).join("")}
+            </div>
+          </div>
+        `;
+        loginMatchBox.querySelectorAll(".btn-pick-account").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            const chosen = btn.getAttribute("data-pick");
+            if (loginIdentifierEl) loginIdentifierEl.value = chosen;
+            const res = findLoginCandidates(chosen);
+            renderLoginMatchUI(res.candidates, res.exact, false);
+            loginError.style.display = "none";
+            if (fromSubmit) {
+              const passVal = document.getElementById("loginPassword").value;
+              const captchaInp = document.getElementById("captchaInput");
+              const captchaVal = (captchaInp ? captchaInp.value : "").trim().toUpperCase();
+              if (passVal && captchaVal && captchaVal === currentCaptchaText) {
+                try {
+                  await loginUser(chosen, passVal);
+                  checkSession();
+                } catch (err) {
+                  loginError.textContent = err.message;
+                  loginError.style.display = "block";
+                  generateCaptcha();
+                }
+              }
+            }
+          });
+        });
+        return;
+      }
+
+      loginMatchBox.style.display = "none";
+      loginMatchBox.innerHTML = "";
+    }
+
+    if (loginIdentifierEl) {
+      loginIdentifierEl.addEventListener("input", () => {
+        const val = (loginIdentifierEl.value || "").trim();
+        if (val.length < 3) {
+          renderLoginMatchUI([], null, false);
+          return;
+        }
+        const res = findLoginCandidates(val);
+        if (res.exact) {
+          renderLoginMatchUI(res.candidates, res.exact, false);
+        } else if (res.candidates.length > 1 && (res.reason === "ambiguous_exact_name" || res.reason === "ambiguous_hint" || res.candidates.length <= 4)) {
+          renderLoginMatchUI(res.candidates, null, false);
+        } else {
+          renderLoginMatchUI([], null, false);
+        }
+      });
+    }
+
     loginForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       loginError.style.display = "none";
@@ -442,11 +535,16 @@
 
       try {
         await loginUser(idVal, passVal);
+        renderLoginMatchUI([], null, false);
         checkSession();
       } catch (err) {
         loginError.textContent = err.message;
         loginError.style.display = "block";
-        generateCaptcha();
+        if (err.code === "AMBIGUOUS_USER" && err.candidates) {
+          renderLoginMatchUI(err.candidates, null, true);
+        } else {
+          generateCaptcha();
+        }
       }
     });
 

@@ -378,7 +378,7 @@
       getExamResults,
       syncAllGradesFromExam,
       escapeHtml
-    } from "./assets/js/app.js?v=26";
+    } from "./assets/js/app.js?v=27";
 
     const user = requireAuth(['admin', 'pembina', 'pelatih']);
     if (user) {
@@ -902,15 +902,26 @@
           }
         }
 
-        // Cari kecocokan nama siswa
+        // Cari kecocokan siswa (prioritaskan ID akun, lalu nama terpanjang, lalu kelas jika nama sama)
         let foundStudent = null;
         const lineNorm = norm(trimmed);
-        for (const s of allStudents) {
-          const sNorm = norm(s.name);
+        foundStudent = allStudents.find(s => {
           const uNorm = norm(s.username);
-          if (lineNorm.includes(sNorm) || (uNorm.length > 3 && lineNorm.includes(uNorm))) {
-            foundStudent = s;
-            break;
+          return uNorm.length > 3 && lineNorm.includes(uNorm);
+        }) || null;
+
+        if (!foundStudent) {
+          const nameHits = allStudents
+            .filter(s => lineNorm.includes(norm(s.name)))
+            .sort((a, b) => norm(b.name).length - norm(a.name).length);
+
+          if (nameHits.length > 0) {
+            const topLen = norm(nameHits[0].name).length;
+            const topTies = nameHits.filter(s => norm(s.name).length === topLen);
+            foundStudent = topTies.find(s => {
+              const kNorm = norm(s.kelas);
+              return kNorm.length >= 2 && lineNorm.includes(kNorm);
+            }) || topTies[0];
           }
         }
 

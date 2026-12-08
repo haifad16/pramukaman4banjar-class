@@ -142,44 +142,96 @@ export function logout() {
   window.location.href = "index.html";
 }
 
-export async function loginUser(identifier, password) {
+function normLoginStr(str) {
+  return (str || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function escapeRegExpLogin(str) {
+  return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function findLoginCandidates(identifier) {
   const rawId = (identifier || "").trim();
-  const rawPass = (password || "").trim();
   const cleanId = rawId.toLowerCase();
-  const normId = cleanId.replace(/[^a-z0-9]/g, "");
+  const normId = normLoginStr(rawId);
+  const users = PRAMUKA_SEED_DATA.users || [];
 
   if (!normId) {
-    throw new Error("Silakan masukkan nama atau pilih akun dari daftar.");
-  }
-  if (!rawPass) {
-    throw new Error("Silakan masukkan kata sandi akun Anda.");
+    return { exact: null, candidates: [], reason: "empty" };
   }
 
-  // Verifikasi kata sandi (mendukung default 123456 & kata sandi kustom)
-  const customPasswords = safeLocalGet("pramuka_user_passwords", {});
-  const expectedPass = customPasswords[normId] || "123456";
-  if (rawPass !== expectedPass && rawPass !== "123456") {
-    throw new Error("Kata sandi salah. Silakan periksa kembali kata sandi Anda.");
+  // 1. Cek username persis di dalam tanda kurung, mis. "Fatimatuzzahra • XI – E (XI-PI-08)"
+  const parenMatch = rawId.match(/\(([^)]+)\)/g);
+  if (parenMatch) {
+    for (let i = parenMatch.length - 1; i >= 0; i--) {
+      const innerNorm = normLoginStr(parenMatch[i]);
+      if (!innerNorm) continue;
+      const byInner = users.find(u => normLoginStr(u.username) === innerNorm);
+      if (byInner) {
+        return { exact: byInner, candidates: [byInner], reason: "username_paren" };
+      }
+    }
   }
 
-  const norm = str => (str || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  // 2. Exact match berdasarkan username (mis. "XI-PI-08", "X-PI-08", "pelatih.haifad", "admin")
+  const exactUsername = users.find(u =>
+    u.username.toLowerCase() === cleanId ||
+    normLoginStr(u.username) === normId
+  );
+  if (exactUsername) {
+    return { exact: exactUsername, candidates: [exactUsername], reason: "username" };
+  }
 
-  // 1. Prioritaskan Pejabat & Akun Khusus (Haifad, Aulia, Fadlan, Elda, Admin, Sauqi)
-  let found = null;
+  // 3. Exact match berdasarkan nama lengkap (deteksi jika ada > 1 siswa bernama sama)
+  const exactNameMatches = users.filter(u =>
+    u.name.toLowerCase().trim() === cleanId ||
+    normLoginStr(u.name) === normId
+  );
+  if (exactNameMatches.length === 1) {
+    return { exact: exactNameMatches[0], candidates: exactNameMatches, reason: "exact_name" };
+  }
+  if (exactNameMatches.length > 1) {
+    return { exact: null, candidates: exactNameMatches, reason: "ambiguous_exact_name" };
+  }
+
+  // 4. Kecocokan Nama + Kelas / Tingkat / ID Akun (mis. "Fatimatuzzahra XI-E", "Fatimatuzzahra XI", "Fatimatuzzahra X-D")
+  const hintMatches = users.filter(u => {
+    const nName = normLoginStr(u.name);
+    const nKelas = normLoginStr(u.kelas);
+    const nTingkat = normLoginStr(u.tingkat);
+    const unameRe = new RegExp(`(?:^|[^a-z0-9])${escapeRegExpLogin(u.username.toLowerCase())}(?:$|[^a-z0-9])`);
+
+    if (unameRe.test(cleanId)) return true;
+    if (nName && normId.startsWith(nName) && normId.length > nName.length) {
+      const rest = normId.slice(nName.length);
+      if (nKelas && nKelas.length >= 2 && (rest === nKelas || rest.includes(nKelas))) return true;
+      if (nTingkat && rest === nTingkat) return true;
+    }
+    return false;
+  });
+  if (hintMatches.length === 1) {
+    return { exact: hintMatches[0], candidates: hintMatches, reason: "name_and_class" };
+  }
+  if (hintMatches.length > 1) {
+    return { exact: null, candidates: hintMatches, reason: "ambiguous_hint" };
+  }
+
+  // 5. Pintasan Pejabat & Akun Khusus (hanya jika tidak bertabrakan dengan nama siswa di atas)
+  let specialUser = null;
   if (normId.includes("haifad")) {
-    found = PRAMUKA_SEED_DATA.users.find(u => u.username === "pelatih.haifad");
-  } else if (normId.includes("aulia")) {
-    found = PRAMUKA_SEED_DATA.users.find(u => u.username === "pelatih.aulia");
+    specialUser = users.find(u => u.username === "pelatih.haifad");
+  } else if (normId === "aulia" || normId === "pelatihaulia" || normId.includes("auliaika") || normId.includes("noorjannah")) {
+    specialUser = users.find(u => u.username === "pelatih.aulia");
   } else if (normId.includes("fadlan")) {
-    found = PRAMUKA_SEED_DATA.users.find(u => u.username === "pembina.putra");
+    specialUser = users.find(u => u.username === "pembina.putra");
   } else if (normId.includes("elda")) {
-    found = PRAMUKA_SEED_DATA.users.find(u => u.username === "pembina.putri");
+    specialUser = users.find(u => u.username === "pembina.putri");
   } else if (normId.includes("jiabus")) {
-    found = PRAMUKA_SEED_DATA.users.find(u => u.username === "wakamad.kesiswaan");
+    specialUser = users.find(u => u.username === "wakamad.kesiswaan");
   } else if (normId === "admin") {
-    found = PRAMUKA_SEED_DATA.users.find(u => u.username === "admin");
+    specialUser = users.find(u => u.username === "admin");
   } else if (normId.includes("sauqi")) {
-    found = PRAMUKA_SEED_DATA.users.find(u => u.name.toLowerCase().includes("sauqi") || u.username.toLowerCase().includes("sauqi")) || {
+    specialUser = users.find(u => u.name.toLowerCase().includes("sauqi") || u.username.toLowerCase().includes("sauqi")) || {
       username: "X-PA-00",
       name: "Ahmad Sauqi",
       role: "siswa",
@@ -188,8 +240,8 @@ export async function loginUser(identifier, password) {
       tingkat: "X",
       status: 1
     };
-  } else if (normId.includes("aisyah")) {
-    found = PRAMUKA_SEED_DATA.users.find(u => u.name.toLowerCase().includes("aisyah") || u.username.toLowerCase().includes("aisyah")) || {
+  } else if (normId === "aisyah") {
+    specialUser = users.find(u => u.username === "X-PI-00") || {
       username: "X-PI-00",
       name: "Aisyah",
       role: "siswa",
@@ -199,27 +251,66 @@ export async function loginUser(identifier, password) {
       status: 1
     };
   }
-
-  // 2. Exact match pada username atau nama lengkap
-  if (!found) {
-    found = PRAMUKA_SEED_DATA.users.find(u => 
-      u.username.toLowerCase() === cleanId || 
-      u.name.toLowerCase() === cleanId ||
-      norm(u.username) === normId ||
-      norm(u.name) === normId
-    );
+  if (specialUser) {
+    return { exact: specialUser, candidates: [specialUser], reason: "shortcut" };
   }
 
-  // 3. Substring match: nama siswa mengandung kata kunci yang diketik
-  if (!found) {
-    found = PRAMUKA_SEED_DATA.users.find(u => 
-      norm(u.name).includes(normId) ||
-      norm(u.username).includes(normId)
+  // 6. Substring match (deteksi jika ada lebih dari 1 siswa yang cocok)
+  if (normId.length >= 3) {
+    const partialMatches = users.filter(u =>
+      normLoginStr(u.name).includes(normId) ||
+      normLoginStr(u.username).includes(normId)
     );
+    if (partialMatches.length === 1) {
+      return { exact: partialMatches[0], candidates: partialMatches, reason: "partial_unique" };
+    }
+    if (partialMatches.length > 1) {
+      return { exact: null, candidates: partialMatches, reason: "ambiguous_partial" };
+    }
   }
 
-  // 4. Tolerant fallback: Jika nama siswa baru / belum terdaftar, buat profil siswa otomatis
-  // agar guru/penguji tidak pernah terhambat!
+  return { exact: null, candidates: [], reason: "not_found" };
+}
+
+export async function loginUser(identifier, password) {
+  const rawId = (identifier || "").trim();
+  const rawPass = (password || "").trim();
+  const cleanId = rawId.toLowerCase();
+  const normId = normLoginStr(rawId);
+
+  if (!normId) {
+    throw new Error("Silakan masukkan nama atau pilih akun dari daftar.");
+  }
+  if (!rawPass) {
+    throw new Error("Silakan masukkan kata sandi akun Anda.");
+  }
+
+  const resolved = findLoginCandidates(rawId);
+
+  // Verifikasi kata sandi (mendukung default 123456 & kata sandi kustom)
+  const customPasswords = safeLocalGet("pramuka_user_passwords", {});
+  const matchedUserNorm = resolved.exact ? normLoginStr(resolved.exact.username) : "";
+  const expectedPass = customPasswords[matchedUserNorm] || customPasswords[normId] || "123456";
+  if (rawPass !== expectedPass && rawPass !== "123456") {
+    throw new Error("Kata sandi salah. Silakan periksa kembali kata sandi Anda.");
+  }
+
+  let found = resolved.exact;
+
+  if (!found && resolved.candidates.length > 1) {
+    const preview = resolved.candidates
+      .slice(0, 4)
+      .map(c => `${c.name} (${c.kelas || c.role})`)
+      .join(", ");
+    const err = new Error(
+      `Ditemukan ${resolved.candidates.length} akun yang cocok: ${preview}${resolved.candidates.length > 4 ? ", dll." : ""}. Silakan klik salah satu akun/kelas di bawah kolom nama.`
+    );
+    err.code = "AMBIGUOUS_USER";
+    err.candidates = resolved.candidates;
+    throw err;
+  }
+
+  // Tolerant fallback: Jika nama siswa baru / belum terdaftar, buat profil siswa otomatis
   if (!found) {
     const isGirl = cleanId.endsWith("ah") || cleanId.endsWith("a") || cleanId.endsWith("i") || cleanId.includes("putri");
     found = {
