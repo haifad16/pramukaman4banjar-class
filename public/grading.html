@@ -378,7 +378,7 @@
       getExamResults,
       syncAllGradesFromExam,
       escapeHtml
-    } from "./assets/js/app.js?v=27";
+    } from "./assets/js/app.js?v=28";
 
     const user = requireAuth(['admin', 'pembina', 'pelatih']);
     if (user) {
@@ -390,24 +390,44 @@
     let attendanceCache = [];
     let allExams = [];
     let examResults = [];
-    let activeExamId = "exam_semester_1";
+    let activeExamId = "ALL_BEST";
     let bobotKehadiran = 50;
     let bobotKuis = 50;
+
+    function pickStudentExamResult(username, examFilterId) {
+      const candidates = examResults.filter(r =>
+        r.username === username &&
+        (!examFilterId || examFilterId === "ALL_BEST" || r.examId === examFilterId)
+      );
+      if (candidates.length === 0) return null;
+      candidates.sort((a, b) => {
+        const aHas = (a.answers && Object.keys(a.answers).length > 0) ? 1 : 0;
+        const bHas = (b.answers && Object.keys(b.answers).length > 0) ? 1 : 0;
+        if (bHas !== aHas) return bHas - aHas;
+        return Number(b.score || 0) - Number(a.score || 0);
+      });
+      return candidates[0];
+    }
 
     // Inisialisasi Halaman
     async function init() {
       if (!user) return;
       try {
-        // 1. Muat master ujian CBT
-        allExams = await getExams();
+        // 1. Muat master ujian CBT, rekap nilai & hasil ujian paralel
+        const [examsLoaded, gradesLoaded, attLoaded, resLoaded] = await Promise.all([
+          getExams(),
+          getAllGrades(),
+          getAllAttendances(),
+          getExamResults()
+        ]);
+        allExams = examsLoaded;
+        gradesCache = gradesLoaded;
+        attendanceCache = attLoaded;
+        examResults = resLoaded;
+
         populateExamSelect();
 
-        // 2. Muat hasil ujian & rekap nilai
-        gradesCache = await getAllGrades();
-        attendanceCache = await getAllAttendances();
-        examResults = await getExamResults();
-
-        // 3. Render tabel utama
+        // 2. Render tabel utama
         renderTable();
       } catch (err) {
         console.error("Gagal memuat halaman nilai akhir:", err);
@@ -421,27 +441,33 @@
       const examSelect = document.getElementById("examFilter");
       examSelect.innerHTML = "";
 
+      const allOpt = document.createElement("option");
+      allOpt.value = "ALL_BEST";
+      allOpt.textContent = "🏆 Semua Ujian CBT (Gabungan Nilai Terbaik)";
+      allOpt.selected = true;
+      examSelect.appendChild(allOpt);
+      activeExamId = "ALL_BEST";
+
       allExams.forEach(e => {
         const opt = document.createElement("option");
         opt.value = e.id;
-        opt.textContent = `${e.judul} (${e.questions ? e.questions.length : 0} Butir Soal)`;
-        if (e.id === "exam_semester_1" || e.judul.toLowerCase().includes("semester 1")) {
-          opt.selected = true;
-          activeExamId = e.id;
-        }
+        const participantCount = new Set(examResults.filter(r => r.examId === e.id).map(r => r.username)).size;
+        opt.textContent = `${e.judul} (${e.questions ? e.questions.length : 0} Soal • ${participantCount} Peserta)`;
         examSelect.appendChild(opt);
       });
 
-      if (!activeExamId && allExams.length > 0) {
-        activeExamId = allExams[0].id;
+      const subEl = document.getElementById("printSubtitle");
+      if (subEl) {
+        subEl.textContent = "Semester Ganjil • Tahun Ajaran 2026/2027 • Penilaian Terpadu Seluruh Kuis CBT & Absensi 1 Semester";
       }
 
       examSelect.onchange = (e) => {
         activeExamId = e.target.value;
         const curExam = allExams.find(x => x.id === activeExamId);
-        if (curExam) {
-          document.getElementById("printSubtitle").textContent = 
-            `Semester Ganjil • Tahun Ajaran 2026/2027 • Penilaian Terpadu Kuis CBT ${curExam.judul} & Absensi 1 Semester`;
+        if (subEl) {
+          subEl.textContent = curExam
+            ? `Semester Ganjil • Tahun Ajaran 2026/2027 • Penilaian Terpadu Kuis CBT ${curExam.judul} & Absensi 1 Semester`
+            : "Semester Ganjil • Tahun Ajaran 2026/2027 • Penilaian Terpadu Seluruh Kuis CBT & Absensi 1 Semester";
         }
         renderTable();
       };
@@ -473,8 +499,8 @@
         const gradeKey = `grade_${s.username}`;
         const saved = gradesCache[gradeKey] || {};
 
-        // Cari skor kuis CBT
-        const studentExam = examResults.find(r => r.username === s.username && (!activeExamId || r.examId === activeExamId));
+        // Cari skor kuis CBT (mengutamakan pengerjaan valid & skor tertinggi)
+        const studentExam = pickStudentExamResult(s.username, activeExamId);
 
         let currentKuisScore = "";
         let statusBadgeHtml = "";
@@ -502,9 +528,9 @@
         const { finalScore, predikat } = computeFinalGrade(currentKehadiran, currentKuisScore, bobotKehadiran, bobotKuis);
 
         let note = saved.catatan || "";
-        if (!note) {
+        if (!note || (currentKuisScore !== "" && note.includes("Menunggu kelengkapan"))) {
           if (finalScore !== "-") {
-            note = `Nilai Akhir: ${finalScore} (Kuis: ${currentKuisScore || '-'}, Absen: ${currentKehadiran || '-'}) - ${predikat === 'A' || predikat === 'B' ? 'Tuntas KKM' : 'Perlu Pengayaan'}`;
+            note = `Hasil Kuis CBT: ${currentKuisScore !== "" ? currentKuisScore : '-'}/100 - ${predikat === 'A' || predikat === 'B' ? 'Tuntas KKM' : 'Perlu Pengayaan'}`;
           } else {
             note = "Menunggu kelengkapan nilai kuis & absensi manual";
           }
@@ -600,9 +626,16 @@
     async function saveRow(username, btnEl) {
       const row = document.getElementById(`row_${username}`);
       const student = students.find(s => s.username === username);
+      const saved = gradesCache[`grade_${username}`] || {};
       const valK = row.querySelector(".input-kehadiran").value.trim();
-      const valQ = row.querySelector(".input-kuis").value.trim();
+      let valQ = row.querySelector(".input-kuis").value.trim();
       const catatan = row.querySelector(".input-catatan").value;
+
+      // Jangan hapus nilai kuis yang sudah ada hanya karena sedang memfilter ujian lain
+      const matchedExam = pickStudentExamResult(username, activeExamId);
+      if (valQ === "" && activeExamId !== "ALL_BEST" && saved.nilaiKuis !== undefined && saved.nilaiKuis !== null && saved.nilaiKuis !== "") {
+        valQ = String(saved.nilaiKuis);
+      }
 
       const { finalScore, predikat } = computeFinalGrade(valK, valQ, bobotKehadiran, bobotKuis);
 
@@ -612,13 +645,18 @@
       }
 
       const curExam = allExams.find(x => x.id === activeExamId);
+      const resolvedExamId = matchedExam ? matchedExam.examId : (saved.examId || (curExam ? curExam.id : "exam_semester_1"));
+      const resolvedExamTitle = matchedExam
+        ? (matchedExam.examTitle || (allExams.find(x => x.id === matchedExam.examId)?.judul) || "Ujian Semester 1")
+        : (saved.examTitle || (curExam ? curExam.judul : "Ujian Semester 1"));
+
       const payload = {
         username,
         name: student.name,
         kelas: student.kelas,
         gender: student.gender,
-        examId: activeExamId,
-        examTitle: curExam ? curExam.judul : "Ujian Semester 1",
+        examId: resolvedExamId,
+        examTitle: resolvedExamTitle,
         kehadiranManual: valK !== "" ? Number(valK) : null,
         nilaiKuis: valQ !== "" ? Number(valQ) : null,
         finalScore: finalScore !== "-" ? Number(finalScore) : 0,

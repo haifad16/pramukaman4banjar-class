@@ -1181,13 +1181,34 @@ export async function saveExamResult(resultData) {
 export async function syncAllGradesFromExam(examId) {
   const allResults = await getExamResults();
   const existingGrades = await getAllGrades();
-  const targetResults = examId ? allResults.filter(r => r.examId === examId) : allResults;
+  const useAllExams = !examId || examId === "ALL_BEST";
+  const targetResults = useAllExams ? allResults : allResults.filter(r => r.examId === examId);
+  const bestByUser = new Map();
+
+  for (const res of targetResults) {
+    if (!res || !res.username) continue;
+    const hasAns = !!(res.answers && Object.keys(res.answers).length > 0);
+    const prev = bestByUser.get(res.username);
+    if (!prev) {
+      bestByUser.set(res.username, res);
+      continue;
+    }
+    const prevHasAns = !!(prev.answers && Object.keys(prev.answers).length > 0);
+    if ((hasAns && !prevHasAns) || (hasAns === prevHasAns && Number(res.score || 0) > Number(prev.score || 0))) {
+      bestByUser.set(res.username, res);
+    }
+  }
+
   const synced = {};
   const tasks = [];
 
-  for (const res of targetResults) {
-    const scoreVal = Number(res.score);
+  for (const res of bestByUser.values()) {
+    const scoreVal = Number(res.score || 0);
+    const hasAns = !!(res.answers && Object.keys(res.answers).length > 0);
     const existing = existingGrades[`grade_${res.username}`] || {};
+    if (!hasAns && existing.nilaiKuis !== null && existing.nilaiKuis !== undefined && Number(existing.nilaiKuis) > 0) {
+      continue;
+    }
     const attRaw = (existing.kehadiranManual !== undefined && existing.kehadiranManual !== null && existing.kehadiranManual !== "")
       ? existing.kehadiranManual
       : existing.kehadiran;
@@ -1205,7 +1226,7 @@ export async function syncAllGradesFromExam(examId) {
       nilaiKuis: scoreVal,
       finalScore: finalScore,
       predikat: predikat,
-      catatan: existing.catatan || `Kuis CBT: ${res.score}/100 (${res.correctCount || 0}/${res.totalQuestions || 30} Benar)`
+      catatan: `Hasil Kuis CBT: ${scoreVal}/100 (${res.correctCount || 0}/${res.totalQuestions || 30} Benar) - ${predikat === 'A' || predikat === 'B' ? 'Tuntas KKM' : 'Perlu Remedial'}`
     };
     synced[res.username] = payload;
     tasks.push(() => saveStudentGrade(payload));
