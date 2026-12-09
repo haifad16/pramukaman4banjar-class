@@ -638,6 +638,35 @@ function normAttWords(str) {
     .filter(Boolean);
 }
 
+/**
+ * Mencocokkan kata kunci pencarian terhadap nama, NIS/akun, kelas, atau field tambahan siswa.
+ * Tahan apostrof/tanda baca (mis. "Samani" cocok dengan "Muhammad Sam’ani") dan membedakan tingkat X/XI/XII.
+ */
+export function matchesStudentQuery(studentOrFields, query) {
+  const rawQuery = String(query || "").trim();
+  if (!rawQuery) return true;
+
+  const fields = Array.isArray(studentOrFields)
+    ? studentOrFields
+    : [studentOrFields?.name, studentOrFields?.username, studentOrFields?.kelas];
+  const combined = fields.filter(Boolean).join(" ");
+  const haystackRaw = combined.toLowerCase();
+  const haystackCompact = normAttStr(combined);
+  const haystackWords = normAttWords(combined);
+  const tokens = normAttWords(rawQuery);
+
+  if (tokens.length === 0) {
+    return haystackRaw.includes(rawQuery.toLowerCase());
+  }
+
+  return tokens.every(tok => {
+    if (tok === "x" || tok === "xi" || tok === "xii") {
+      return haystackWords.includes(tok);
+    }
+    return haystackRaw.includes(tok) || haystackCompact.includes(tok);
+  });
+}
+
 function attEditDistance(a, b) {
   const m = a.length;
   const n = b.length;
