@@ -10,6 +10,7 @@ import {
   getDocs,
   setDoc,
   updateDoc,
+  writeBatch,
   query,
   where,
   orderBy,
@@ -541,6 +542,353 @@ export function computeFinalGrade(kehadiran = null, nilaiKuis = null, bobotKehad
   else if (finalScore >= 65) predikat = "C";
 
   return { finalScore, predikat };
+}
+
+function normAttStr(str) {
+  return String(str || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function normAttWords(str) {
+  return String(str || "")
+    .toLowerCase()
+    .replace(/[’'`]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function attEditDistance(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      if (a[i - 1] === b[j - 1]) {
+        dp[j] = prev;
+      } else {
+        dp[j] = 1 + Math.min(prev, dp[j], dp[j - 1]);
+      }
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+function extractAttendanceScoreToken(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  const ratio = s.match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (ratio) {
+    const h = parseInt(ratio[1], 10);
+    const t = parseInt(ratio[2], 10);
+    if (t > 0 && h >= 0 && h <= t) return Math.min(100, Math.round((h / t) * 100));
+    return null;
+  }
+  const num = s.match(/^(\d{1,3}(?:[.,]\d+)?)\s*%?$/);
+  if (num) {
+    const parsed = Number(num[1].replace(",", "."));
+    if (!isNaN(parsed) && parsed >= 0 && parsed <= 100) return Math.round(parsed);
+  }
+  return null;
+}
+
+function buildClassHintMatcher(lineNorm) {
+  // Normalisasi angka kelas (10/11/12) agar cocok juga dengan X/XI/XII
+  let normalized = lineNorm || "";
+  normalized = normalized.replace(/12(?=[a-g])/g, "xii").replace(/11(?=[a-g])/g, "xi").replace(/10(?=[a-g])/g, "x");
+  return (student) => {
+    const kNorm = normAttStr(student.kelas);
+    return kNorm.length >= 2 && (lineNorm.includes(kNorm) || normalized.includes(kNorm));
+  };
+}
+
+function pickStudentTieCandidate(candidates, usedUsernames, visibleSet, lineClassMatchFn, fullLineNorm) {
+  if (!candidates || candidates.length === 0) return null;
+  if (fullLineNorm) {
+    const byId = candidates.find(s => {
+      const uNorm = normAttStr(s.username);
+      return uNorm.length > 3 && fullLineNorm.includes(uNorm);
+    });
+    if (byId) return byId;
+  }
+  if (lineClassMatchFn) {
+    const byClassUnused = candidates.find(s => !usedUsernames.has(s.username) && lineClassMatchFn(s));
+    if (byClassUnused) return byClassUnused;
+    const byClassAny = candidates.find(s => lineClassMatchFn(s));
+    if (byClassAny) return byClassAny;
+  }
+  if (visibleSet && visibleSet.size > 0) {
+    const inVisibleUnused = candidates.find(s => visibleSet.has(s.username) && !usedUsernames.has(s.username));
+    if (inVisibleUnused) return inVisibleUnused;
+  }
+  const unused = candidates.find(s => !usedUsernames.has(s.username));
+  if (unused) return unused;
+  return candidates[0];
+}
+
+function isAttendanceHeaderRow(text) {
+  const words = normAttWords(text);
+  if (words.length === 0) return false;
+  const headerWords = new Set(["no", "nomor", "nis", "nisn", "akun", "id", "nama", "siswa", "lengkap", "kelas", "rombel", "lp", "kehadiran", "absen", "absensi", "nilai", "persen", "persentase", "hadir", "keterangan", "ket"]);
+  return words.every(w => headerWords.has(w) || /^\d+$/.test(w)) && words.some(w => headerWords.has(w) && !/^\d+$/.test(w));
+}
+
+/**
+ * Mem-parsing teks rekapan absensi manual (TSV/Excel, WhatsApp, atau kolom angka).
+ * Mendukung nama kembar (mis. Fatimatuzzahra X-PI-08 & XI-PI-08), desimal koma/titik, dan pelaporan baris gagal.
+ */
+export function parseAttendancePaste(text, allStudents = [], visibleStudents = null) {
+  const rawLines = String(text || "").split(/\r?\n/);
+  const matched = [];
+  const unmatchedLines = [];
+  const duplicateLines = [];
+  const skippedHeaders = [];
+  const usedUsernames = new Set();
+  const visibleSet = new Set((visibleStudents || []).map(s => s.username));
+
+  const studentMeta = (allStudents || []).map(s => ({
+    student: s,
+    uNorm: normAttStr(s.username),
+    sNorm: normAttStr(s.name),
+    sWords: normAttWords(s.name)
+  }));
+
+  const scoreOnlyRows = [];
+  const nonEmptyEntries = [];
+  rawLines.forEach((rawLine, idx) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) return;
+    if (isAttendanceHeaderRow(trimmed)) {
+      skippedHeaders.push({ lineNumber: idx + 1, raw: trimmed });
+      return;
+    }
+    nonEmptyEntries.push({ lineNumber: idx + 1, raw: trimmed });
+  });
+
+  // Cek apakah seluruh input merupakan satu kolom angka saja (tanpa huruf nama)
+  const hasAnyAlphaName = nonEmptyEntries.some(e => /[a-zA-Z]{2,}/.test(e.raw));
+  if (!hasAnyAlphaName && nonEmptyEntries.length > 0) {
+    const targetOrder = (visibleStudents && visibleStudents.length > 0) ? visibleStudents : allStudents;
+    nonEmptyEntries.forEach(entry => {
+      const sc = extractAttendanceScoreToken(entry.raw);
+      if (sc !== null) {
+        scoreOnlyRows.push({ ...entry, score: sc });
+      } else {
+        unmatchedLines.push({ lineNumber: entry.lineNumber, raw: entry.raw, reason: "Format angka tidak valid (harus 0-100 atau rasio hadir/total)." });
+      }
+    });
+    const limit = Math.min(scoreOnlyRows.length, targetOrder.length);
+    for (let i = 0; i < limit; i++) {
+      const s = targetOrder[i];
+      matched.push({
+        username: s.username,
+        name: s.name,
+        kelas: s.kelas,
+        score: scoreOnlyRows[i].score,
+        lineNumber: scoreOnlyRows[i].lineNumber
+      });
+    }
+    for (let i = limit; i < scoreOnlyRows.length; i++) {
+      unmatchedLines.push({
+        lineNumber: scoreOnlyRows[i].lineNumber,
+        raw: scoreOnlyRows[i].raw,
+        reason: `Melebihi jumlah baris tabel saat ini (${targetOrder.length} siswa).`
+      });
+    }
+    return { matched, unmatchedLines, duplicateLines, skippedHeaders, mode: "positional_scores" };
+  }
+
+  const noiseClassWords = new Set(["x", "xi", "xii", "pa", "pi", "putra", "putri", "kelas", "a", "b", "c", "d", "e", "f", "g", "pk", "hadir", "izin", "sakit", "alfa"]);
+
+  for (const entry of nonEmptyEntries) {
+    const { lineNumber, raw } = entry;
+    let score = null;
+    let candidateText = raw;
+
+    // 1. Jika berbentuk kolom (Excel Tab / ; / |)
+    if (/[\t;|]/.test(raw)) {
+      const sep = raw.includes("\t") ? "\t" : (raw.includes("|") ? "|" : ";");
+      const cols = raw.split(sep).map(c => c.trim());
+      let scoreColIdx = -1;
+      for (let i = cols.length - 1; i >= 0; i--) {
+        // Jangan menganggap kolom pertama sebagai nilai jika >= 3 kolom dan kolom pertama nomor urut
+        if (i === 0 && cols.length >= 3 && /^\d{1,3}[.)]?$/.test(cols[0])) continue;
+        const sc = extractAttendanceScoreToken(cols[i]);
+        if (sc !== null) {
+          score = sc;
+          scoreColIdx = i;
+          break;
+        }
+      }
+      const textParts = [];
+      cols.forEach((col, i) => {
+        if (i === scoreColIdx) return;
+        if (i === 0 && cols.length >= 2 && /^\d{1,3}[.)]?$/.test(col)) return;
+        if (col && col !== "-") textParts.push(col);
+      });
+      candidateText = textParts.join(" ").trim();
+    } else {
+      // 2. Format baris teks bebas / WhatsApp / spasi
+      let rest = raw.replace(/^\s*\d{1,3}(?:[.)\-:]\s*|\s+(?=[A-Za-z]))/, "").trim();
+      const ratioMatch = rest.match(/(?:^|[\s,:;=\-])(\d+\s*\/\s*\d+)\s*$/);
+      if (ratioMatch) {
+        const sc = extractAttendanceScoreToken(ratioMatch[1]);
+        if (sc !== null) {
+          score = sc;
+          rest = rest.slice(0, ratioMatch.index).trim();
+        }
+      }
+      if (score === null) {
+        const tailNum = rest.match(/(?:^|[\s,:;=\-])(\d{1,3}(?:[.,]\d+)?)\s*%?\s*$/);
+        if (tailNum) {
+          const sc = extractAttendanceScoreToken(tailNum[1]);
+          if (sc !== null) {
+            score = sc;
+            rest = rest.slice(0, tailNum.index).trim();
+          }
+        }
+      }
+      candidateText = rest;
+    }
+
+    if (!candidateText) {
+      unmatchedLines.push({ lineNumber, raw, reason: "Nama / ID siswa tidak terbaca pada baris ini." });
+      continue;
+    }
+
+    const fullLineNorm = normAttStr(raw);
+    const classMatcher = buildClassHintMatcher(normAttStr(candidateText));
+
+    // Bersihkan akhiran kelas di dalam kurung jika ada, mis. "Fatimatuzzahra (XI - E)"
+    const cleanedName = candidateText
+      .replace(/\(([^)]+)\)/g, (full, inner) => {
+        const innerNorm = normAttStr(inner);
+        const isIdOrClass = studentMeta.some(m => m.uNorm === innerNorm) || /^(x|xi|xii|10|11|12)[a-z]*$/.test(innerNorm);
+        return isIdOrClass ? " " : full;
+      })
+      .trim();
+
+    const nameNorm = normAttStr(cleanedName) || normAttStr(candidateText);
+    const nameWords = normAttWords(cleanedName);
+    let foundStudent = null;
+
+    // A. Cek ID/username persis
+    const idCandidates = studentMeta.filter(m => m.uNorm.length > 3 && fullLineNorm.includes(m.uNorm)).map(m => m.student);
+    if (idCandidates.length > 0) {
+      foundStudent = pickStudentTieCandidate(idCandidates, usedUsernames, visibleSet, classMatcher, fullLineNorm);
+    }
+
+    // B. Level 1: Nama ternormalisasi persis (menjaga "Muhammad" terpisah dari "Muhammad ...")
+    if (!foundStudent && nameNorm) {
+      const exactMatches = studentMeta.filter(m => m.sNorm === nameNorm).map(m => m.student);
+      if (exactMatches.length > 0) {
+        foundStudent = pickStudentTieCandidate(exactMatches, usedUsernames, visibleSet, classMatcher, fullLineNorm);
+      }
+    }
+
+    // C. Level 2: Pencocokan subset kata aman (abaikan kata kelas seperti "X", "XI", "D")
+    if (!foundStudent && nameWords.length > 0) {
+      const filteredWords = nameWords.filter(w => !noiseClassWords.has(w));
+      const cleanNameNorm = normAttStr(filteredWords.join(""));
+      if (cleanNameNorm) {
+        const cleanExact = studentMeta.filter(m => m.sNorm === cleanNameNorm).map(m => m.student);
+        if (cleanExact.length > 0) {
+          foundStudent = pickStudentTieCandidate(cleanExact, usedUsernames, visibleSet, classMatcher, fullLineNorm);
+        }
+      }
+
+      if (!foundStudent && filteredWords.length >= 2) {
+        const wordMatches = studentMeta
+          .filter(m => {
+            if (m.sWords.length === 1 && filteredWords.length > 1) return false;
+            const sSet = new Set(m.sWords);
+            const fSet = new Set(filteredWords);
+            const sInF = m.sWords.every(w => fSet.has(w));
+            const fInS = filteredWords.every(w => sSet.has(w));
+            return sInF || fInS;
+          })
+          .sort((a, b) => b.sNorm.length - a.sNorm.length)
+          .map(m => m.student);
+
+        if (wordMatches.length > 0) {
+          const topNorm = normAttStr(wordMatches[0].name);
+          const sameNameTies = wordMatches.filter(s => normAttStr(s.name) === topNorm);
+          if (sameNameTies.length === wordMatches.length || sameNameTies[0].name.split(/\s+/).length >= filteredWords.length) {
+            foundStudent = pickStudentTieCandidate(sameNameTies, usedUsernames, visibleSet, classMatcher, fullLineNorm);
+          }
+        }
+      }
+    }
+
+    // D. Level 3: Toleransi typo ringan per kata (mis. Amellia vs Amelia) tanpa salah mencocokkan nama berbeda
+    if (!foundStudent && nameNorm.length >= 5) {
+      const targetWords = nameWords.filter(w => !noiseClassWords.has(w));
+      let bestDist = Infinity;
+      let bestGroup = [];
+      for (const m of studentMeta) {
+        if (targetWords.length === 0 || targetWords.length !== m.sWords.length) continue;
+        let sumDist = 0;
+        let wordsOk = true;
+        for (let i = 0; i < targetWords.length; i++) {
+          const wA = targetWords[i];
+          const wB = m.sWords[i];
+          if (wA === wB) continue;
+          const d = attEditDistance(wA, wB);
+          if (wA[0] !== wB[0] || Math.max(wA.length, wB.length) < 5 || d > 1) {
+            wordsOk = false;
+            break;
+          }
+          sumDist += d;
+        }
+        if (wordsOk && sumDist > 0 && sumDist <= 2) {
+          if (sumDist < bestDist) {
+            bestDist = sumDist;
+            bestGroup = [m.student];
+          } else if (sumDist === bestDist) {
+            bestGroup.push(m.student);
+          }
+        }
+      }
+      if (bestGroup.length > 0) {
+        const firstNorm = normAttStr(bestGroup[0].name);
+        if (bestGroup.every(s => normAttStr(s.name) === firstNorm)) {
+          foundStudent = pickStudentTieCandidate(bestGroup, usedUsernames, visibleSet, classMatcher, fullLineNorm);
+        }
+      }
+    }
+
+    if (!foundStudent) {
+      unmatchedLines.push({ lineNumber, raw, reason: "Nama siswa tidak ditemukan di daftar resmi (113 siswa)." });
+      continue;
+    }
+
+    if (score === null) {
+      unmatchedLines.push({ lineNumber, raw, reason: `Siswa "${foundStudent.name}" dikenali, namun angka nilai 0-100 tidak ditemukan.` });
+      continue;
+    }
+
+    if (usedUsernames.has(foundStudent.username)) {
+      duplicateLines.push({ lineNumber, raw, username: foundStudent.username, name: foundStudent.name, score });
+      continue;
+    }
+
+    usedUsernames.add(foundStudent.username);
+    matched.push({
+      username: foundStudent.username,
+      name: foundStudent.name,
+      kelas: foundStudent.kelas,
+      score,
+      lineNumber
+    });
+  }
+
+  return { matched, unmatchedLines, duplicateLines, skippedHeaders, mode: "name_matched" };
 }
 
 // --------------------------------------------------------------------------
@@ -1472,12 +1820,13 @@ export async function getStudentRemedialStatus(examId, username) {
 
 export async function saveStudentGrade(gradeData) {
   const docId = `grade_${gradeData.username}`;
+  const localGrades = safeLocalGet("pramuka_local_grades", {});
   const payload = {
+    ...(localGrades[docId] || {}),
     ...gradeData,
     updatedAt: new Date().toISOString()
   };
 
-  const localGrades = safeLocalGet("pramuka_local_grades", {});
   localGrades[docId] = payload;
   safeLocalSet("pramuka_local_grades", localGrades);
 
@@ -1489,6 +1838,49 @@ export async function saveStudentGrade(gradeData) {
   }
 
   return payload;
+}
+
+/**
+ * Menyimpan seluruh nilai siswa secara atomik ke Cloud Firestore dalam batch (maks 450 per commit)
+ * agar 113 siswa tersimpan cepat tanpa rate-limit dan melaporkan status sinkronisasi cloud dengan jujur.
+ */
+export async function saveStudentGradesBatch(gradePayloads = []) {
+  const list = Array.isArray(gradePayloads) ? gradePayloads.filter(g => g && g.username) : [];
+  if (list.length === 0) {
+    return { savedCount: 0, cloudSynced: true, payloads: [] };
+  }
+
+  const nowIso = new Date().toISOString();
+  const localGrades = safeLocalGet("pramuka_local_grades", {});
+  const resolvedPayloads = list.map(g => {
+    const docId = `grade_${g.username}`;
+    const merged = {
+      ...(localGrades[docId] || {}),
+      ...g,
+      updatedAt: nowIso
+    };
+    localGrades[docId] = merged;
+    return merged;
+  });
+
+  safeLocalSet("pramuka_local_grades", localGrades);
+
+  try {
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < resolvedPayloads.length; i += CHUNK_SIZE) {
+      const chunk = resolvedPayloads.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach(item => {
+        const docRef = doc(db, "grades", `grade_${item.username}`);
+        batch.set(docRef, { ...item, timestamp: serverTimestamp() }, { merge: true });
+      });
+      await fsTimeout(batch.commit(), 15000);
+    }
+    return { savedCount: resolvedPayloads.length, cloudSynced: true, payloads: resolvedPayloads };
+  } catch (e) {
+    console.warn("Batch simpan nilai ke Firestore gagal:", e.message);
+    return { savedCount: resolvedPayloads.length, cloudSynced: false, error: e.message, payloads: resolvedPayloads };
+  }
 }
 
 export async function getAllGrades() {

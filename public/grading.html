@@ -345,12 +345,16 @@
         <label style="display: block; font-size: 12px; font-weight: 700; margin-bottom: 6px; color: #1e3a8a;">
           Tempel Teks / Kolom Rekapan Manual:
         </label>
-        <textarea id="pasteAttText" class="form-control" rows="8" placeholder="Contoh format yang didukung otomatis:&#10;1. Ahmad Sauqi: 95&#10;2. Ahlam Salimah: 90&#10;Atau copy 2 kolom dari Excel (Nama Siswa dan Nilai Absensi/Persen Hadir)..." style="width: 100%; padding: 10px; font-size: 12.5px; font-family: var(--font-mono); border: 1px solid var(--line); border-radius: var(--radius-sm);"></textarea>
+        <textarea id="pasteAttText" class="form-control" rows="8" placeholder="Contoh format yang didukung otomatis:&#10;• Copy-paste 2 kolom Excel (Nama Siswa & Nilai, mis. Fatimatuzzahra [TAB] 80)&#10;• Copy-paste kolom nomor + nama + nilai atau daftar WhatsApp (1. Ahmad Sauqi: 95)&#10;• Copy-paste 1 kolom angka saja sesuai urutan tabel saat ini" style="width: 100%; padding: 10px; font-size: 12.5px; font-family: var(--font-mono); border: 1px solid var(--line); border-radius: var(--radius-sm);"></textarea>
       </div>
 
       <div id="parsePreviewArea" style="display: none; margin-bottom: 16px; padding: 12px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: var(--radius-sm);">
         <strong id="parseResultSummary" style="color: #15803d; font-size: 13px; display: block; margin-bottom: 6px;"></strong>
         <div id="parsePreviewList" style="max-height: 150px; overflow-y: auto; font-size: 12px; font-family: var(--font-mono); color: #166534;"></div>
+        <div id="parseUnmatchedArea" style="display: none; margin-top: 10px; padding: 10px; background: #fef2f2; border: 1px solid #fecaca; border-radius: var(--radius-xs); font-size: 11.5px; color: #991b1b;">
+          <strong id="parseUnmatchedTitle" style="display: block; margin-bottom: 4px;"></strong>
+          <div id="parseUnmatchedList" style="max-height: 110px; overflow-y: auto; font-family: var(--font-mono);"></div>
+        </div>
       </div>
 
       <div style="display: flex; justify-content: flex-end; gap: 10px;">
@@ -374,14 +378,16 @@
       requireAuth, 
       renderTopbar, 
       computeFinalGrade, 
-      saveStudentGrade, 
+      saveStudentGrade,
+      saveStudentGradesBatch,
       getAllGrades,
       getAllAttendances,
       getExams,
       getExamResults,
       syncAllGradesFromExam,
+      parseAttendancePaste,
       escapeHtml
-    } from "./assets/js/app.js?v=30";
+    } from "./assets/js/app.js?v=31";
 
     const user = requireAuth(['admin', 'pembina', 'pelatih']);
     if (user) {
@@ -390,6 +396,8 @@
 
     const students = PRAMUKA_SEED_DATA.users.filter(u => u.role === "siswa" && !u.username.endsWith("-00"));
     let gradesCache = {};
+    let draftKehadiran = {};
+    let draftCatatan = {};
     let attendanceCache = [];
     let allExams = [];
     let examResults = [];
@@ -527,9 +535,12 @@
           statusBadgeHtml = `<span class="badge" style="background: #fef3c7; color: #b45309; font-weight: 600; font-size: 11px; padding: 3px 6px;">⏳ Belum CBT</span>`;
         }
 
-        // Kehadiran Manual 1 Semester
+        // Kehadiran Manual 1 Semester (utamakan draft tempelan/ketikan yang belum disimpan)
+        const hasDraftK = Object.prototype.hasOwnProperty.call(draftKehadiran, s.username);
         let currentKehadiran = "";
-        if (saved.kehadiranManual !== undefined && saved.kehadiranManual !== null && saved.kehadiranManual !== "") {
+        if (hasDraftK) {
+          currentKehadiran = draftKehadiran[s.username];
+        } else if (saved.kehadiranManual !== undefined && saved.kehadiranManual !== null && saved.kehadiranManual !== "") {
           currentKehadiran = Number(saved.kehadiranManual);
         } else if (saved.kehadiran !== undefined && saved.kehadiran !== null && saved.kehadiran !== "") {
           currentKehadiran = Number(saved.kehadiran);
@@ -538,7 +549,9 @@
         // Hitung Nilai Akhir Semester Terpadu
         const { finalScore, predikat } = computeFinalGrade(currentKehadiran, currentKuisScore, bobotKehadiran, bobotKuis);
 
-        let note = saved.catatan || "";
+        let note = Object.prototype.hasOwnProperty.call(draftCatatan, s.username)
+          ? draftCatatan[s.username]
+          : (saved.catatan || "");
         if (!note || (currentKuisScore !== "" && note.includes("Menunggu kelengkapan"))) {
           if (finalScore !== "-") {
             note = `Hasil Kuis CBT: ${currentKuisScore !== "" ? currentKuisScore : '-'}/100 - ${predikat === 'A' || predikat === 'B' ? 'Tuntas KKM' : 'Perlu Pengayaan'}`;
@@ -618,11 +631,27 @@
     }
 
     function bindRowEvents() {
-      // Event saat nilai kehadiran atau nilai kuis diketik
+      // Event saat nilai kehadiran atau nilai kuis diketik (simpan ke draft agar aman saat ganti filter)
       tbody.querySelectorAll("input.input-kehadiran, input.input-kuis").forEach(inp => {
         inp.addEventListener("input", () => {
           const u = inp.getAttribute("data-user");
+          if (inp.classList.contains("input-kehadiran")) {
+            const rawV = inp.value.trim();
+            if (rawV === "") {
+              draftKehadiran[u] = "";
+            } else {
+              const numV = Math.max(0, Math.min(100, Number(rawV)));
+              if (!isNaN(numV)) draftKehadiran[u] = numV;
+            }
+          }
           recalculateRow(u);
+        });
+      });
+
+      tbody.querySelectorAll("input.input-catatan").forEach(inp => {
+        inp.addEventListener("input", () => {
+          const u = inp.getAttribute("data-user");
+          draftCatatan[u] = inp.value;
         });
       });
 
@@ -634,26 +663,47 @@
       });
     }
 
-    async function saveRow(username, btnEl) {
+    function buildGradePayload(student) {
+      const username = student.username;
       const row = document.getElementById(`row_${username}`);
-      const student = students.find(s => s.username === username);
       const saved = gradesCache[`grade_${username}`] || {};
-      const valK = row.querySelector(".input-kehadiran").value.trim();
-      let valQ = row.querySelector(".input-kuis").value.trim();
-      const catatan = row.querySelector(".input-catatan").value;
-
-      // Jangan hapus nilai kuis yang sudah ada hanya karena sedang memfilter ujian lain
       const matchedExam = pickStudentExamResult(username, activeExamId);
+
+      let valK = "";
+      let valQ = "";
+      let catatan = saved.catatan || "";
+
+      if (row) {
+        valK = row.querySelector(".input-kehadiran").value.trim();
+        valQ = row.querySelector(".input-kuis").value.trim();
+        catatan = row.querySelector(".input-catatan").value;
+      } else {
+        if (Object.prototype.hasOwnProperty.call(draftKehadiran, username)) {
+          valK = String(draftKehadiran[username]).trim();
+        } else if (saved.kehadiranManual !== undefined && saved.kehadiranManual !== null && saved.kehadiranManual !== "") {
+          valK = String(saved.kehadiranManual);
+        } else if (saved.kehadiran !== undefined && saved.kehadiran !== null && saved.kehadiran !== "") {
+          valK = String(saved.kehadiran);
+        }
+
+        if (matchedExam) {
+          valQ = String(Number(matchedExam.score));
+        } else if (saved.nilaiKuis !== undefined && saved.nilaiKuis !== null && saved.nilaiKuis !== "") {
+          valQ = String(saved.nilaiKuis);
+        }
+
+        if (Object.prototype.hasOwnProperty.call(draftCatatan, username)) {
+          catatan = draftCatatan[username];
+        }
+      }
+
       if (valQ === "" && activeExamId !== "ALL_BEST" && saved.nilaiKuis !== undefined && saved.nilaiKuis !== null && saved.nilaiKuis !== "") {
         valQ = String(saved.nilaiKuis);
       }
 
-      const { finalScore, predikat } = computeFinalGrade(valK, valQ, bobotKehadiran, bobotKuis);
-
-      if (btnEl) {
-        btnEl.disabled = true;
-        btnEl.textContent = "⏳ Menyimpan...";
-      }
+      const normK = valK !== "" && !isNaN(Number(valK)) ? Math.max(0, Math.min(100, Math.round(Number(valK)))) : "";
+      const normQ = valQ !== "" && !isNaN(Number(valQ)) ? Math.max(0, Math.min(100, Math.round(Number(valQ)))) : "";
+      const { finalScore, predikat } = computeFinalGrade(normK, normQ, bobotKehadiran, bobotKuis);
 
       const curExam = allExams.find(x => x.id === activeExamId);
       const resolvedExamId = matchedExam ? matchedExam.examId : (saved.examId || (curExam ? curExam.id : "exam_semester_1"));
@@ -661,24 +711,38 @@
         ? (matchedExam.examTitle || (allExams.find(x => x.id === matchedExam.examId)?.judul) || "Ujian Semester 1")
         : (saved.examTitle || (curExam ? curExam.judul : "Ujian Semester 1"));
 
-      const payload = {
+      return {
         username,
         name: student.name,
         kelas: student.kelas,
         gender: student.gender,
         examId: resolvedExamId,
         examTitle: resolvedExamTitle,
-        kehadiranManual: valK !== "" ? Number(valK) : null,
-        nilaiKuis: valQ !== "" ? Number(valQ) : null,
+        kehadiran: saved.kehadiran ?? null,
+        kehadiranManual: normK !== "" ? Number(normK) : null,
+        nilaiKuis: normQ !== "" ? Number(normQ) : null,
         finalScore: finalScore !== "-" ? Number(finalScore) : 0,
         predikat: predikat !== "-" ? predikat : "-",
         bobotConfig: `${bobotKehadiran}% Absen + ${bobotKuis}% Kuis`,
         catatan,
         assessedBy: user.name
       };
+    }
 
+    async function saveRow(username, btnEl) {
+      const student = students.find(s => s.username === username);
+      if (!student) return;
+
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = "⏳ Menyimpan...";
+      }
+
+      const payload = buildGradePayload(student);
       await saveStudentGrade(payload);
-      gradesCache[`grade_${username}`] = payload;
+      gradesCache[`grade_${username}`] = { ...(gradesCache[`grade_${username}`] || {}), ...payload };
+      delete draftKehadiran[username];
+      delete draftCatatan[username];
 
       if (btnEl) {
         btnEl.disabled = false;
@@ -716,15 +780,16 @@
       rows.forEach(row => {
         const inp = row.querySelector(".input-kehadiran");
         if (inp && inp.value.trim() === "") {
-          inp.value = 90;
           const u = inp.getAttribute("data-user");
+          inp.value = 90;
+          draftKehadiran[u] = 90;
           recalculateRow(u);
         }
       });
       alert("✓ Nilai kehadiran sementara (90) telah diisikan! Silakan klik 'Simpan Semua Nilai ke Firebase' jika ingin menyimpannya.");
     };
 
-    // Save All Button
+    // Save All Button (Batch atomik ke Firestore + sertakan draft dari kelas lain bila ada)
     document.getElementById("btnSaveAllGrades").onclick = async () => {
       if (!user) return;
       const btn = document.getElementById("btnSaveAllGrades");
@@ -732,15 +797,29 @@
       btn.textContent = "⏳ Menyimpan Seluruh Nilai ke Firebase...";
 
       try {
-        const rows = Array.from(tbody.querySelectorAll("tr"));
-        for (let i = 0; i < rows.length; i += 12) {
-          const chunk = rows.slice(i, i + 12);
-          await Promise.allSettled(chunk.map(row => saveRow(row.id.replace("row_", ""), null)));
-        }
+        const visibleUsernames = Array.from(tbody.querySelectorAll("tr")).map(r => r.id.replace("row_", ""));
+        const targetSet = new Set([...visibleUsernames, ...Object.keys(draftKehadiran), ...Object.keys(draftCatatan)]);
+        const payloads = Array.from(targetSet)
+          .map(u => students.find(s => s.username === u))
+          .filter(Boolean)
+          .map(s => buildGradePayload(s));
 
-        btn.textContent = "✓ Semua Nilai Berhasil Disimpan!";
-        setTimeout(() => { btn.textContent = "💾 Simpan Semua Nilai ke Firebase"; }, 2000);
-        alert("🎉 Seluruh nilai akhir semester berhasil disimpan ke Cloud Firestore & LocalStorage!");
+        const res = await saveStudentGradesBatch(payloads);
+        (res.payloads || payloads).forEach(p => {
+          gradesCache[`grade_${p.username}`] = p;
+          delete draftKehadiran[p.username];
+          delete draftCatatan[p.username];
+        });
+
+        if (res.cloudSynced) {
+          btn.textContent = "✓ Semua Nilai Berhasil Disimpan!";
+          setTimeout(() => { btn.textContent = "💾 Simpan Semua Nilai ke Firebase"; }, 2000);
+          alert(`🎉 Seluruh ${payloads.length} nilai akhir semester berhasil disimpan ke Cloud Firestore & LocalStorage!`);
+        } else {
+          btn.textContent = "⚠️ Tersimpan Lokal (Cloud Gagal)";
+          setTimeout(() => { btn.textContent = "💾 Simpan Semua Nilai ke Firebase"; }, 2500);
+          alert(`⚠️ ${payloads.length} nilai disimpan di browser ini, namun GAGAL sinkron ke server Firebase (${res.error || "koneksi terputus"}). Periksa internet Anda lalu klik 'Simpan Semua Nilai ke Firebase' lagi.`);
+        }
       } catch (err) {
         alert("Gagal menyimpan seluruh nilai: " + err.message);
         btn.textContent = "💾 Simpan Semua Nilai ke Firebase";
@@ -857,6 +936,7 @@
       importModal.style.display = "flex";
       document.getElementById("pasteAttText").value = "";
       document.getElementById("parsePreviewArea").style.display = "none";
+      document.getElementById("parseUnmatchedArea").style.display = "none";
       document.getElementById("btnApplyParsedAttendance").style.display = "none";
     };
 
@@ -872,115 +952,88 @@
         return;
       }
 
-      matchedParsedData = parseAttendancePaste(text, students);
+      const visibleStudents = students.filter(s => matchesClassGroup(s, classFilter.value));
+      const parsed = parseAttendancePaste(text, students, visibleStudents);
+      matchedParsedData = parsed.matched || [];
+      const unmatched = parsed.unmatchedLines || [];
+      const duplicates = parsed.duplicateLines || [];
 
       const previewArea = document.getElementById("parsePreviewArea");
       const summaryText = document.getElementById("parseResultSummary");
       const previewList = document.getElementById("parsePreviewList");
+      const unmatchedArea = document.getElementById("parseUnmatchedArea");
+      const unmatchedTitle = document.getElementById("parseUnmatchedTitle");
+      const unmatchedList = document.getElementById("parseUnmatchedList");
       const btnApply = document.getElementById("btnApplyParsedAttendance");
 
-      if (matchedParsedData.length === 0) {
-        alert("Tidak ada nama siswa atau nilai kehadiran yang cocok terdeteksi. Pastikan memuat nama siswa dan nilai angka (misal: 'Ahmad Sauqi: 95').");
+      if (matchedParsedData.length === 0 && unmatched.length === 0) {
+        alert("Tidak ada nama siswa atau nilai kehadiran yang cocok terdeteksi. Pastikan memuat nama siswa dan nilai angka (misal: 'Ahlam Salimah Raharjo\t67').");
         return;
       }
 
       previewArea.style.display = "block";
-      summaryText.textContent = `✓ Berhasil mencocokkan ${matchedParsedData.length} dari ${students.length} siswa!`;
-      previewList.innerHTML = matchedParsedData.map((m, i) => `
-        <div style="padding: 3px 0; border-bottom: 1px dashed #bbf7d0;">
-          ${i + 1}. <b>${m.name}</b> (${m.username}) &rarr; Nilai Kehadiran: <b style="color: #15803d;">${m.score}</b>
-        </div>
-      `).join("");
+      const scopeTotal = visibleStudents.length === students.length ? students.length : visibleStudents.length;
+      const modeNote = parsed.mode === "positional_scores"
+        ? ` (Mode Kolom Angka urut tabel ${classFilter.value})`
+        : "";
 
-      btnApply.style.display = "inline-flex";
+      if (matchedParsedData.length > 0) {
+        previewArea.style.background = "#f0fdf4";
+        previewArea.style.borderColor = "#bbf7d0";
+        summaryText.style.color = "#15803d";
+        summaryText.textContent = `✓ Berhasil mencocokkan ${matchedParsedData.length} dari ${scopeTotal} siswa${modeNote}!`;
+        previewList.innerHTML = matchedParsedData.map((m, i) => `
+          <div style="padding: 3px 0; border-bottom: 1px dashed #bbf7d0;">
+            ${i + 1}. <b>${escapeHtml(m.name)}</b> (${escapeHtml(m.username)} &bull; ${escapeHtml(m.kelas || "-")}) &rarr; Nilai Kehadiran: <b style="color: #15803d;">${m.score}</b>
+          </div>
+        `).join("");
+        btnApply.style.display = "inline-flex";
+      } else {
+        previewArea.style.background = "#fef2f2";
+        previewArea.style.borderColor = "#fecaca";
+        summaryText.style.color = "#991b1b";
+        summaryText.textContent = "✗ Belum ada baris yang berhasil dicocokkan.";
+        previewList.innerHTML = "";
+        btnApply.style.display = "none";
+      }
+
+      const issues = [
+        ...unmatched.map(u => `Baris ${u.lineNumber}: "${escapeHtml(u.raw)}" &rarr; ${escapeHtml(u.reason)}`),
+        ...duplicates.map(d => `Baris ${d.lineNumber} (Duplikat): "${escapeHtml(d.raw)}" &rarr; ${escapeHtml(d.name)} (${escapeHtml(d.username)}) sudah ada di baris sebelumnya`)
+      ];
+
+      if (issues.length > 0) {
+        unmatchedArea.style.display = "block";
+        unmatchedTitle.textContent = `⚠️ ${issues.length} baris perlu dicek:`;
+        unmatchedList.innerHTML = issues.map(line => `<div style="padding: 2px 0;">• ${line}</div>`).join("");
+      } else {
+        unmatchedArea.style.display = "none";
+        unmatchedList.innerHTML = "";
+      }
     };
 
     // Terapkan ke Tabel Nilai
     document.getElementById("btnApplyParsedAttendance").onclick = () => {
       if (matchedParsedData.length === 0) return;
 
-      let applied = 0;
+      const visibleSet = new Set(students.filter(s => matchesClassGroup(s, classFilter.value)).map(s => s.username));
+      let hasOutOfFilter = false;
       matchedParsedData.forEach(item => {
-        const row = document.getElementById(`row_${item.username}`);
-        if (row) {
-          const inp = row.querySelector(".input-kehadiran");
-          if (inp) {
-            inp.value = item.score;
-            recalculateRow(item.username);
-            applied++;
-          }
-        }
+        draftKehadiran[item.username] = item.score;
+        if (!visibleSet.has(item.username)) hasOutOfFilter = true;
       });
 
-      alert(`🎉 Sukses! Sebanyak ${applied} nilai kehadiran manual berhasil diterapkan ke tabel siswa! Silakan klik "Simpan Semua Nilai ke Firebase" untuk menyimpan permanen.`);
-      importModal.style.display = "none";
-    };
-
-    // Parser cerdas teks rekapan manual
-    function parseAttendancePaste(text, allStudents) {
-      const lines = text.split('\n');
-      const matched = [];
-      const norm = s => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-
-        // Cari rasio misal 16/16 atau 15/16
-        let score = null;
-        const ratioMatch = trimmed.match(/(\d+)\s*\/\s*(\d+)/);
-        if (ratioMatch) {
-          const hadir = parseInt(ratioMatch[1]);
-          const total = parseInt(ratioMatch[2]);
-          if (total > 0) score = Math.round((hadir / total) * 100);
-        }
-
-        // Cari angka persentase atau angka nilai 50 - 100
-        if (score === null) {
-          const numMatches = trimmed.match(/(?:^|[\s,:;=\t])(\d{1,3})(?:%|\b|$)/g);
-          if (numMatches) {
-            for (let i = numMatches.length - 1; i >= 0; i--) {
-              const val = parseInt(numMatches[i].replace(/[^0-9]/g, ''));
-              if (val >= 0 && val <= 100 && val !== parseInt(trimmed.substring(0, 3))) {
-                score = val;
-                break;
-              }
-            }
-          }
-        }
-
-        // Cari kecocokan siswa (prioritaskan ID akun, lalu nama terpanjang, lalu kelas jika nama sama)
-        let foundStudent = null;
-        const lineNorm = norm(trimmed);
-        foundStudent = allStudents.find(s => {
-          const uNorm = norm(s.username);
-          return uNorm.length > 3 && lineNorm.includes(uNorm);
-        }) || null;
-
-        if (!foundStudent) {
-          const nameHits = allStudents
-            .filter(s => lineNorm.includes(norm(s.name)))
-            .sort((a, b) => norm(b.name).length - norm(a.name).length);
-
-          if (nameHits.length > 0) {
-            const topLen = norm(nameHits[0].name).length;
-            const topTies = nameHits.filter(s => norm(s.name).length === topLen);
-            foundStudent = topTies.find(s => {
-              const kNorm = norm(s.kelas);
-              return kNorm.length >= 2 && lineNorm.includes(kNorm);
-            }) || topTies[0];
-          }
-        }
-
-        if (foundStudent && score !== null) {
-          if (!matched.some(m => m.username === foundStudent.username)) {
-            matched.push({ username: foundStudent.username, name: foundStudent.name, score });
-          }
-        }
+      let switchedAllMsg = "";
+      if (hasOutOfFilter && classFilter.value !== "ALL") {
+        classFilter.value = "ALL";
+        switchedAllMsg = " Filter otomatis diubah ke 'Semua Kelas' agar seluruh nilai tampil.";
       }
 
-      return matched;
-    }
+      renderTable();
+
+      alert(`🎉 Sukses! Sebanyak ${matchedParsedData.length} nilai kehadiran manual berhasil diterapkan ke tabel siswa!${switchedAllMsg} Silakan klik "Simpan Semua Nilai ke Firebase" untuk menyimpan permanen.`);
+      importModal.style.display = "none";
+    };
 
     init();
   </script>
