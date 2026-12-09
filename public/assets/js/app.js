@@ -1558,24 +1558,39 @@ export async function getExams() {
 
 export async function saveExamResult(resultData) {
   const resId = `result_${resultData.examId}_${resultData.username}`;
-  const nowIso = new Date().toISOString();
+  const nowIso = resultData.completedAt || new Date().toISOString();
   const payload = {
     ...resultData,
     resId,
     completedAt: nowIso
   };
 
-  // 1. Simpan ke cache lokal aman
+  // 1. Simpan ke cache lokal aman (tandai belum tersinkron cloud sampai berhasil ditulis)
+  const localRecord = { ...payload, _cloudSynced: false };
   const allRes = safeLocalGet("pramuka_exam_results", {});
-  allRes[resId] = payload;
+  allRes[resId] = localRecord;
   safeLocalSet("pramuka_exam_results", allRes);
 
-  // 2. Simpan ke Cloud Firestore secara andal (timeout 7 detik)
-  try {
-    const docRef = doc(db, "exam_results", resId);
-    await fsTimeout(setDoc(docRef, { ...payload, timestamp: serverTimestamp() }, { merge: true }), 7000);
-  } catch (e) {
-    console.warn("Firestore exam result offline / sync dilewati:", e.message);
+  // 2. Simpan ke Cloud Firestore dengan 1x retry otomatis (timeout 10 detik) agar tidak gagal diam-diam di jaringan HP lambat
+  let cloudSynced = false;
+  let syncError = null;
+  const docRef = doc(db, "exam_results", resId);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await fsTimeout(setDoc(docRef, { ...payload, timestamp: serverTimestamp() }, { merge: true }), 10000);
+      cloudSynced = true;
+      syncError = null;
+      break;
+    } catch (e) {
+      syncError = e.message;
+      console.warn(`Percobaan #${attempt} simpan exam_result ke Firestore gagal:`, e.message);
+    }
+  }
+
+  if (cloudSynced) {
+    const updatedRes = safeLocalGet("pramuka_exam_results", {});
+    updatedRes[resId] = { ...payload, _cloudSynced: true, _inFirestore: true };
+    safeLocalSet("pramuka_exam_results", updatedRes);
   }
 
   // 3. Otomatis sinkronkan nilai ujian ini ke Nilai Akhir rapor siswa (ambil data absen terbaru dari Firestore agar tidak menimpa absen!)
@@ -1584,7 +1599,7 @@ export async function saveExamResult(resultData) {
     const localGrades = safeLocalGet("pramuka_local_grades", {});
     let existing = localGrades[`grade_${resultData.username}`] || {};
     try {
-      const gSnap = await fsTimeout(getDoc(doc(db, "grades", `grade_${resultData.username}`)), 5000);
+      const gSnap = await fsTimeout(getDoc(doc(db, "grades", `grade_${resultData.username}`)), 6000);
       if (gSnap && gSnap.exists()) {
         existing = { ...existing, ...gSnap.data() };
       }
@@ -1616,7 +1631,7 @@ export async function saveExamResult(resultData) {
     console.warn("Gagal auto-update rapor:", err);
   }
 
-  return payload;
+  return { ...payload, _cloudSynced: cloudSynced, _inFirestore: cloudSynced, _syncError: syncError };
 }
 
 export async function syncAllGradesFromExam(examId) {
@@ -1767,14 +1782,40 @@ export async function getExamResults() {
   } catch (e) {}
 
   try {
-    const snap = await fsTimeout(getDocs(collection(db, "exam_results")), 6000);
-    if (snap && !snap.empty) {
-      const fsList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      const merged = [...localList];
+    const snap = await fsTimeout(getDocs(collection(db, "exam_results")), 8000);
+    if (snap) {
+      const fsList = snap.empty ? [] : snap.docs.map(d => ({ id: d.id, ...d.data(), _inFirestore: true, _cloudSynced: true }));
+      const fsKeys = new Set(fsList.map(f => f.resId || f.id));
+
+      // Pulihkan otomatis: jika pengguna login saat ini punya hasil CBT tersimpan di browser/HP ini yang belum masuk ke Firestore, unggah otomatis sekarang!
+      const curUser = getCurrentUser();
+      if (curUser && curUser.username) {
+        const pendingMine = localList.filter(m =>
+          m &&
+          m.username === curUser.username &&
+          m.examId &&
+          !fsKeys.has(m.resId || `result_${m.examId}_${m.username}`)
+        );
+        for (const pending of pendingMine) {
+          try {
+            const uploaded = await saveExamResult(pending);
+            if (uploaded && uploaded._cloudSynced) {
+              const key = uploaded.resId || `result_${uploaded.examId}_${uploaded.username}`;
+              fsKeys.add(key);
+              fsList.push({ ...uploaded, id: key, _inFirestore: true, _cloudSynced: true });
+            }
+          } catch (_) {}
+        }
+      }
+
+      const merged = localList.map(m => {
+        const key = m.resId || m.id || (m.examId && m.username ? `result_${m.examId}_${m.username}` : "");
+        return { ...m, _inFirestore: fsKeys.has(key) };
+      });
       fsList.forEach(f => {
         const key = f.resId || f.id;
         const idx = merged.findIndex(m => (m.resId || m.id) === key);
-        if (idx >= 0) merged[idx] = { ...merged[idx], ...f };
+        if (idx >= 0) merged[idx] = { ...merged[idx], ...f, _inFirestore: true, _cloudSynced: true };
         else merged.push(f);
       });
 
@@ -1783,7 +1824,7 @@ export async function getExamResults() {
         const localObj = JSON.parse(localStorage.getItem("pramuka_exam_results") || "{}");
         fsList.forEach(f => {
           const key = f.resId || `result_${f.examId}_${f.username}`;
-          localObj[key] = f;
+          localObj[key] = { ...f, _inFirestore: true, _cloudSynced: true };
         });
         localStorage.setItem("pramuka_exam_results", JSON.stringify(localObj));
       } catch (_) {}

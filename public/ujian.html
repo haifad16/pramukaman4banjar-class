@@ -302,9 +302,14 @@
           <span>Predikat Rapor:</span>
           <span class="predikat-badge" id="resPredikatBadge">A</span>
         </div>
-        <div style="display: flex; justify-content: space-between; font-size: 13px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px;">
           <span>Status Rapor:</span>
-          <strong style="color: #2563eb;">Otomatis Tersimpan di Firebase ✓</strong>
+          <strong id="resCloudStatus" style="color: #2563eb;">Otomatis Tersimpan di Firebase ✓</strong>
+        </div>
+        <div id="resCloudRetryWrap" style="display: none; margin-top: 10px; text-align: right;">
+          <button type="button" id="btnRetryCloudSync" class="btn btn-primary" style="font-size: 12px; font-weight: 700; padding: 6px 14px; background: #dc2626;">
+            🔄 Kirim Ulang Nilai ke Server Firebase
+          </button>
         </div>
       </div>
 
@@ -429,9 +434,14 @@
 
     <!-- TABEL REKAP NILAI SISWA (UNTUK PELATIH / PEMBINA) -->
     <div id="trainerRecapSection" style="display: none; margin-top: 40px;">
-      <h3 style="font-size: 17px; font-weight: 800; color: var(--text-main); margin-bottom: 14px;">
-        📊 Rekap Nilai Kuis Masuk Siswa (Live Cloud Firestore)
-      </h3>
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;">
+        <h3 style="font-size: 17px; font-weight: 800; color: var(--text-main); margin: 0;">
+          📊 Rekap Nilai Kuis Masuk Siswa (Live Cloud Firestore)
+        </h3>
+        <span id="recapSummaryBadge" class="badge" style="background: #eff6ff; color: #1e40af; font-weight: 700; font-size: 12px; padding: 6px 12px;">
+          Memuat statistik...
+        </span>
+      </div>
       <div class="card" style="padding: 0; overflow-x: auto;">
         <table class="table" style="font-size: 12.5px; margin: 0;">
           <thead>
@@ -748,7 +758,7 @@ KUNCI JAWABAN:
       escapeHtml,
       safeLocalGet,
       safeLocalSet
-    } from "./assets/js/app.js?v=32";
+    } from "./assets/js/app.js?v=33";
 
     const user = requireAuth();
 
@@ -781,6 +791,7 @@ KUNCI JAWABAN:
     let examCountdownInterval = null;
     let isSubmittingExam = false;
     let isSystemDialogOpen = false;
+    let lastResultPayloadForSync = null;
 
     function getDraftKey(examId) {
       return (user && examId) ? `pramuka_exam_draft_${examId}_${user.username}` : null;
@@ -979,6 +990,7 @@ KUNCI JAWABAN:
 
             studentAnswers = prevRes.answers || {};
             renderAnswerReview();
+            updateCloudStatusUI(prevRes._inFirestore !== false, prevRes);
 
             await updateStudentRemedialUI(prevRes.score);
             return;
@@ -1220,7 +1232,7 @@ KUNCI JAWABAN:
         renderAnswerReview();
 
         // Simpan Nilai ke Cloud Firestore
-        await saveExamResult({
+        const examPayload = {
           examId: currentExam.id,
           examTitle: currentExam.judul || "Ujian CBT",
           username: user.username,
@@ -1231,9 +1243,20 @@ KUNCI JAWABAN:
           correctCount: correct,
           totalQuestions: totalQ,
           answers: studentAnswers
-        });
+        };
+        const savedResult = await saveExamResult(examPayload);
+        updateCloudStatusUI(!!savedResult?._cloudSynced, savedResult);
 
-        // Hapus draf sementara setelah nilai berhasil disimpan
+        if (!savedResult?._cloudSynced) {
+          isSystemDialogOpen = true;
+          try {
+            alert("⚠️ PERHATIAN: Nilai CBT Anda baru tersimpan di perangkat ini, namun gagal terkirim ke server Firebase karena jaringan lambat.\n\nPastikan internet aktif lalu tekan tombol merah 'Kirim Ulang Nilai ke Server Firebase' di kartu hasil!");
+          } finally {
+            isSystemDialogOpen = false;
+          }
+        }
+
+        // Hapus draf sementara setelah nilai selesai dinilai
         clearDraftAnswers(currentExam.id);
 
         const selOpt = document.querySelector(`#examSelect option[value="${currentExam.id}"]`);
@@ -1853,12 +1876,56 @@ KUNCI JAWABAN:
       }
     };
 
+    function updateCloudStatusUI(isSynced, resultPayload = null) {
+      if (resultPayload) lastResultPayloadForSync = resultPayload;
+      const statusEl = document.getElementById("resCloudStatus");
+      const retryWrap = document.getElementById("resCloudRetryWrap");
+      if (!statusEl) return;
+      if (isSynced) {
+        statusEl.style.color = "#15803d";
+        statusEl.textContent = "Otomatis Tersimpan di Firebase ✓";
+        if (retryWrap) retryWrap.style.display = "none";
+      } else {
+        statusEl.style.color = "#dc2626";
+        statusEl.textContent = "⚠️ Belum Masuk Server (Tersimpan di HP Ini)";
+        if (retryWrap) retryWrap.style.display = "block";
+      }
+    }
+
+    const btnRetryCloud = document.getElementById("btnRetryCloudSync");
+    if (btnRetryCloud) {
+      btnRetryCloud.addEventListener("click", async () => {
+        if (!lastResultPayloadForSync) return;
+        btnRetryCloud.disabled = true;
+        btnRetryCloud.textContent = "⏳ Mengirim ke Firebase...";
+        try {
+          const res = await saveExamResult(lastResultPayloadForSync);
+          updateCloudStatusUI(!!res?._cloudSynced, res);
+          if (res?._cloudSynced) {
+            alert("✓ Berhasil! Nilai CBT Anda sekarang sudah masuk ke server Firebase.");
+          } else {
+            alert("⚠️ Masih gagal tersambung ke Firebase. Periksa koneksi internet Anda lalu coba lagi.");
+          }
+        } finally {
+          btnRetryCloud.disabled = false;
+          btnRetryCloud.textContent = "🔄 Kirim Ulang Nilai ke Server Firebase";
+        }
+      });
+    }
+
     // Trainer recap
     async function loadTrainerRecap() {
       const tbody = document.getElementById("recapTableBody");
+      const badge = document.getElementById("recapSummaryBadge");
       if (!tbody) return;
       try {
         const results = await getExamResults();
+        const uniqueStudentsCount = new Set(
+          results.filter(r => r.username && /^(X|XI|XII)-(PA|PI)-\d+$/i.test(r.username) && !r.username.endsWith("-00")).map(r => r.username)
+        ).size;
+        if (badge) {
+          badge.textContent = `✓ ${uniqueStudentsCount} / 113 Siswa Resmi Sudah CBT • Belum Terdata: ${Math.max(0, 113 - uniqueStudentsCount)}`;
+        }
 
         if (results.length === 0) {
           tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--muted); padding: 18px;">Belum ada siswa yang menyelesaikan kuis.</td></tr>`;
