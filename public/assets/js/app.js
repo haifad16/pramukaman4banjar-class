@@ -23,10 +23,10 @@ import { PRAMUKA_SEED_DATA } from "./pramuka-seed-data.js?v=2";
 const STORAGE_KEY = "pramuka_user_session";
 
 // --------------------------------------------------------------------------
-// HELPER: PROTEKSI TIMEOUT KETAT CLOUD FIRESTORE (DEFAULT 1.2 DETIK)
-// Mencegah UI macet / freeze jika database Cloud Firestore belum diaktifkan di Google Console
+// HELPER: PROTEKSI TIMEOUT CLOUD FIRESTORE (DEFAULT 6 DETIK)
+// Mencegah UI macet / freeze tanpa memutus koneksi jaringan seluler yang lambat
 // --------------------------------------------------------------------------
-export async function fsTimeout(promise, timeoutMs = 1200) {
+export async function fsTimeout(promise, timeoutMs = 6000) {
   let timer;
   const timeoutPromise = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error(`Firestore timeout (${timeoutMs}ms)`)), timeoutMs);
@@ -338,41 +338,53 @@ export async function loginUser(identifier, password) {
 // --------------------------------------------------------------------------
 export async function syncMasterDataToFirestore(force = false) {
   try {
+    if (!force && safeLocalGet("pramuka_master_synced_v2", false)) {
+      return true;
+    }
     console.log("Memulai sinkronisasi master data ke Cloud Firestore...");
-    
-    // 1. Simpan Settings Gudep
+
+    // 1. Simpan Settings Gudep jika belum ada atau dipaksa
     const settingsRef = doc(db, "settings", "gudep");
-    const settingsSnap = await fsTimeout(getDoc(settingsRef), 1200);
+    const settingsSnap = await fsTimeout(getDoc(settingsRef), 6000);
     if (!settingsSnap.exists() || force) {
       await fsTimeout(setDoc(settingsRef, {
         sekolah: PRAMUKA_SEED_DATA.sekolah,
         pejabat: PRAMUKA_SEED_DATA.pejabat,
         updatedAt: serverTimestamp()
-      }), 1500);
+      }), 6000);
       console.log("Settings gudep tersimpan.");
     }
 
-    // 2. Simpan 4 Pertemuan Classroom
-    for (const ptm of PRAMUKA_SEED_DATA.pertemuan) {
-      const ptmRef = doc(db, "meetings", ptm.id);
-      await fsTimeout(setDoc(ptmRef, { ...ptm, updatedAt: serverTimestamp() }, { merge: true }), 1000);
+    // 2. Simpan 4 Pertemuan Classroom hanya jika koleksi kosong atau dipaksa
+    const meetingsSnap = await fsTimeout(getDocs(collection(db, "meetings")), 6000);
+    if (meetingsSnap.empty || force) {
+      await Promise.allSettled(
+        PRAMUKA_SEED_DATA.pertemuan.map(ptm =>
+          fsTimeout(setDoc(doc(db, "meetings", ptm.id), { ...ptm, updatedAt: serverTimestamp() }, { merge: true }), 6000)
+        )
+      );
+      console.log("4 Pertemuan Classroom tersimpan.");
     }
-    console.log("4 Pertemuan Classroom tersimpan.");
 
-    // 3. Simpan Users (Admin, Pembina, Pelatih, 113 Siswa)
-    const usersSnap = await fsTimeout(getDocs(collection(db, "users")), 1200);
+    // 3. Simpan Users (Admin, Pembina, Pelatih, 113 Siswa) secara batch paralel
+    const usersSnap = await fsTimeout(getDocs(collection(db, "users")), 6000);
     if (usersSnap.empty || force) {
       console.log(`Mengunggah ${PRAMUKA_SEED_DATA.users.length} pengguna ke Firestore...`);
-      for (const u of PRAMUKA_SEED_DATA.users) {
-        const uRef = doc(db, "users", u.username);
-        await fsTimeout(setDoc(uRef, {
-          ...u,
-          updatedAt: serverTimestamp()
-        }, { merge: true }), 1000);
+      for (let i = 0; i < PRAMUKA_SEED_DATA.users.length; i += 20) {
+        const chunk = PRAMUKA_SEED_DATA.users.slice(i, i + 20);
+        await Promise.allSettled(
+          chunk.map(u =>
+            fsTimeout(setDoc(doc(db, "users", u.username), {
+              ...u,
+              updatedAt: serverTimestamp()
+            }, { merge: true }), 6000)
+          )
+        );
       }
       console.log("Semua data pengguna berhasil disinkronkan ke Firebase!");
     }
 
+    safeLocalSet("pramuka_master_synced_v2", true);
     return true;
   } catch (error) {
     console.warn("Sinkronisasi Firestore dilewati (offline / timeout / permissions):", error.message);
@@ -386,7 +398,7 @@ export async function syncMasterDataToFirestore(force = false) {
 export async function getMeetings() {
   try {
     const q = query(collection(db, "meetings"), orderBy("pertemuan_ke", "asc"));
-    const snap = await fsTimeout(getDocs(q), 1200);
+    const snap = await fsTimeout(getDocs(q), 6000);
     if (snap && !snap.empty) {
       return snap.docs.map(d => ({ id: d.id, ...d.data() }));
     }
@@ -413,7 +425,7 @@ export async function submitAssignment(submission) {
   // Sinkronisasi ke Cloud Firestore
   try {
     const subRef = doc(db, "submissions", subId);
-    await fsTimeout(setDoc(subRef, { ...data, timestamp: serverTimestamp() }), 2500);
+    await fsTimeout(setDoc(subRef, { ...data, timestamp: serverTimestamp() }), 6000);
   } catch (e) {
     console.warn("Firestore tugas offline:", e.message);
   }
@@ -429,7 +441,7 @@ export async function getSubmissions(meetingId) {
     const q = meetingId 
       ? query(collection(db, "submissions"), where("meetingId", "==", meetingId))
       : collection(db, "submissions");
-    const snap = await fsTimeout(getDocs(q), 1500);
+    const snap = await fsTimeout(getDocs(q), 6000);
     if (snap && !snap.empty) {
       const fsList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       list = mergeListWithFs(list, fsList, item => item.id, meetingId ? null : "pramuka_local_submissions", true);
@@ -477,10 +489,10 @@ export async function saveAttendance(record) {
     safeLocalSet("pramuka_local_attendances", localAtt);
   }
 
-  // 2. Sinkronisasi ke Cloud Firestore (awaited dengan timeout 2.5 detik agar andal sebelum redirect)
+  // 2. Sinkronisasi ke Cloud Firestore (awaited dengan timeout 7 detik agar andal sebelum redirect)
   try {
     const docRef = doc(db, "attendances", docId);
-    await fsTimeout(setDoc(docRef, { ...payload, timestamp: serverTimestamp() }, { merge: true }), 2500);
+    await fsTimeout(setDoc(docRef, { ...payload, timestamp: serverTimestamp() }, { merge: true }), 7000);
   } catch (e) {
     console.warn("Firestore absensi offline:", e.message);
   }
@@ -493,7 +505,7 @@ export async function getAllAttendances() {
   let list = Object.values(localAtt);
 
   try {
-    const snap = await fsTimeout(getDocs(collection(db, "attendances")), 1500);
+    const snap = await fsTimeout(getDocs(collection(db, "attendances")), 6000);
     if (snap && !snap.empty) {
       const fsList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       list = mergeListWithFs(list, fsList, item => `${item.username}_${item.workDate}`, null);
@@ -1032,10 +1044,10 @@ export async function saveExam(examData) {
     console.warn("Gagal simpan ke localStorage:", lsErr);
   }
 
-  // 2. Sinkronisasi ke Cloud Firestore (awaited dengan timeout ketat 2.5 detik)
+  // 2. Sinkronisasi ke Cloud Firestore (awaited dengan timeout ketat 6 detik)
   try {
     const docRef = doc(db, "exams", docId);
-    await fsTimeout(setDoc(docRef, { ...payload, timestamp: serverTimestamp() }, { merge: true }), 2500);
+    await fsTimeout(setDoc(docRef, { ...payload, timestamp: serverTimestamp() }, { merge: true }), 6000);
     console.log("✓ Soal ujian berhasil disinkronkan ke Cloud Firestore!");
   } catch (fsErr) {
     console.warn("Sinkronisasi Cloud Firestore dilewati (offline / timeout), soal tetap tersimpan aman di aplikasi:", fsErr.message);
@@ -1072,7 +1084,7 @@ export async function updateExamDuration(examId, durationMinutes) {
   // 2. Sinkronisasi ke Cloud Firestore
   try {
     const docRef = doc(db, "exams", examId);
-    await fsTimeout(setDoc(docRef, { ...fullExamPayload, timestamp: serverTimestamp() }, { merge: true }), 2500);
+    await fsTimeout(setDoc(docRef, { ...fullExamPayload, timestamp: serverTimestamp() }, { merge: true }), 6000);
     console.log(`✓ Durasi ujian ${examId} berhasil diperbarui di Firestore: ${dur} menit`);
   } catch (fsErr) {
     console.warn("Gagal update durasi di Firestore:", fsErr);
@@ -1094,9 +1106,9 @@ export async function getExams() {
     else result.push(item);
   });
 
-  // Ambil update dari Firestore dengan timeout 1.2 detik (tidak boleh memblokir UI)
+  // Ambil update dari Firestore (timeout 6 detik agar stabil pada jaringan seluler)
   try {
-    const snap = await fsTimeout(getDocs(collection(db, "exams")), 1200);
+    const snap = await fsTimeout(getDocs(collection(db, "exams")), 6000);
     if (snap && !snap.empty) {
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       list.forEach(item => {
@@ -1130,19 +1142,25 @@ export async function saveExamResult(resultData) {
   allRes[resId] = payload;
   safeLocalSet("pramuka_exam_results", allRes);
 
-  // 2. Simpan ke Cloud Firestore secara andal (timeout 2.5 detik)
+  // 2. Simpan ke Cloud Firestore secara andal (timeout 7 detik)
   try {
     const docRef = doc(db, "exam_results", resId);
-    await fsTimeout(setDoc(docRef, { ...payload, timestamp: serverTimestamp() }, { merge: true }), 2500);
+    await fsTimeout(setDoc(docRef, { ...payload, timestamp: serverTimestamp() }, { merge: true }), 7000);
   } catch (e) {
     console.warn("Firestore exam result offline / sync dilewati:", e.message);
   }
 
-  // 3. Otomatis sinkronkan nilai ujian ini ke Nilai Akhir rapor siswa (tanpa menghapus absen manual jika ada)
+  // 3. Otomatis sinkronkan nilai ujian ini ke Nilai Akhir rapor siswa (ambil data absen terbaru dari Firestore agar tidak menimpa absen!)
   try {
     const quizScore = Number(resultData.score);
     const localGrades = safeLocalGet("pramuka_local_grades", {});
-    const existing = localGrades[`grade_${resultData.username}`] || {};
+    let existing = localGrades[`grade_${resultData.username}`] || {};
+    try {
+      const gSnap = await fsTimeout(getDoc(doc(db, "grades", `grade_${resultData.username}`)), 5000);
+      if (gSnap && gSnap.exists()) {
+        existing = { ...existing, ...gSnap.data() };
+      }
+    } catch (_) {}
     const attRaw = (existing.kehadiranManual !== undefined && existing.kehadiranManual !== null && existing.kehadiranManual !== "")
       ? existing.kehadiranManual
       : existing.kehadiran;
@@ -1273,7 +1291,7 @@ export async function saveAndRegradeExam(examObj) {
     } catch (_) {}
 
     try {
-      await fsTimeout(setDoc(doc(db, "exam_results", resId), { ...updatedRes, timestamp: serverTimestamp() }, { merge: true }), 2500);
+      await fsTimeout(setDoc(doc(db, "exam_results", resId), { ...updatedRes, timestamp: serverTimestamp() }, { merge: true }), 6000);
     } catch (e) {
       console.warn("Gagal sinkronisasi regrade exam_result ke Firestore:", e.message);
     }
@@ -1315,7 +1333,7 @@ export async function getExamResults() {
   } catch (e) {}
 
   try {
-    const snap = await fsTimeout(getDocs(collection(db, "exam_results")), 1500);
+    const snap = await fsTimeout(getDocs(collection(db, "exam_results")), 6000);
     if (snap && !snap.empty) {
       const fsList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       const merged = [...localList];
@@ -1364,7 +1382,7 @@ export async function requestRemedial(reqData) {
 
   try {
     const docRef = doc(db, "remedial_requests", reqId);
-    await fsTimeout(setDoc(docRef, { ...payload, timestamp: serverTimestamp() }, { merge: true }), 2500);
+    await fsTimeout(setDoc(docRef, { ...payload, timestamp: serverTimestamp() }, { merge: true }), 6000);
   } catch (e) {
     console.warn("Firestore remedial offline:", e.message);
   }
@@ -1376,7 +1394,7 @@ export async function getAllRemedialRequests() {
   let localList = Object.values(safeLocalGet("pramuka_remedial_requests", {}));
 
   try {
-    const snap = await fsTimeout(getDocs(collection(db, "remedial_requests")), 1500);
+    const snap = await fsTimeout(getDocs(collection(db, "remedial_requests")), 6000);
     if (snap && !snap.empty) {
       const fsList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       return mergeListWithFs(localList, fsList, item => item.id, "pramuka_remedial_requests", true);
@@ -1404,7 +1422,7 @@ export async function approveRemedialRequest(reqId, trainerName) {
 
   try {
     const docRef = doc(db, "remedial_requests", reqId);
-    await fsTimeout(setDoc(docRef, { ...updateData, updatedAt: serverTimestamp() }, { merge: true }), 2500);
+    await fsTimeout(setDoc(docRef, { ...updateData, updatedAt: serverTimestamp() }, { merge: true }), 6000);
   } catch (e) {}
 
   return true;
@@ -1427,7 +1445,7 @@ export async function rejectRemedialRequest(reqId, trainerName, note = "") {
 
   try {
     const docRef = doc(db, "remedial_requests", reqId);
-    await fsTimeout(setDoc(docRef, { ...updateData, updatedAt: serverTimestamp() }, { merge: true }), 2500);
+    await fsTimeout(setDoc(docRef, { ...updateData, updatedAt: serverTimestamp() }, { merge: true }), 6000);
   } catch (e) {}
 
   return true;
@@ -1438,7 +1456,7 @@ export async function getStudentRemedialStatus(examId, username) {
 
   // Prioritaskan Cloud Firestore agar ACC/Tolak oleh pelatih langsung diterima di perangkat siswa!
   try {
-    const dSnap = await fsTimeout(getDoc(doc(db, "remedial_requests", reqId)), 1500);
+    const dSnap = await fsTimeout(getDoc(doc(db, "remedial_requests", reqId)), 6000);
     if (dSnap && dSnap.exists()) {
       const data = dSnap.data();
       const allReq = safeLocalGet("pramuka_remedial_requests", {});
@@ -1465,8 +1483,10 @@ export async function saveStudentGrade(gradeData) {
 
   try {
     const docRef = doc(db, "grades", docId);
-    await fsTimeout(setDoc(docRef, { ...payload, timestamp: serverTimestamp() }, { merge: true }), 2000);
-  } catch (e) {}
+    await fsTimeout(setDoc(docRef, { ...payload, timestamp: serverTimestamp() }, { merge: true }), 6000);
+  } catch (e) {
+    console.warn("Firestore grade save fallback ke lokal:", e.message);
+  }
 
   return payload;
 }
@@ -1475,7 +1495,7 @@ export async function getAllGrades() {
   const map = { ...safeLocalGet("pramuka_local_grades", {}) };
 
   try {
-    const snap = await fsTimeout(getDocs(collection(db, "grades")), 1500);
+    const snap = await fsTimeout(getDocs(collection(db, "grades")), 6000);
     if (snap && !snap.empty) {
       snap.docs.forEach(d => {
         map[d.id] = { id: d.id, ...d.data() };

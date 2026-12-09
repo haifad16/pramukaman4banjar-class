@@ -748,7 +748,7 @@ KUNCI JAWABAN:
       escapeHtml,
       safeLocalGet,
       safeLocalSet
-    } from "./assets/js/app.js?v=29";
+    } from "./assets/js/app.js?v=30";
 
     const user = requireAuth();
 
@@ -946,7 +946,9 @@ KUNCI JAWABAN:
       try {
         if (!isPelatihOnly && user.role === 'siswa') {
           const results = await getExamResults();
-          const prevRes = results.find(r => r.examId === examId && r.username === user.username);
+          const prevRes =
+            results.find(r => r.examId === examId && r.username === user.username && r.answers && Object.keys(r.answers).length > 0) ||
+            results.find(r => r.examId === examId && r.username === user.username);
           const remReq = await getStudentRemedialStatus(examId, user.username);
 
           // Jika sudah pernah mengerjakan dan BELUM di-ACC remedial oleh pelatih:

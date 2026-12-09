@@ -70,7 +70,7 @@
             <label for="loginPassword" class="form-label fw-semibold small text-dark mb-1">
               Kata Sandi
             </label>
-            <input type="password" id="loginPassword" class="form-control" placeholder="Masukkan kata sandi akun..." required>
+            <input type="password" id="loginPassword" class="form-control" autocomplete="current-password" placeholder="Masukkan kata sandi akun..." required>
             <div class="form-text small text-muted">Masukkan kata sandi akun Pramuka Anda.</div>
           </div>
 
@@ -340,7 +340,7 @@
       getExamResults,
       getAllGrades,
       escapeHtml
-    } from "./assets/js/app.js?v=29";
+    } from "./assets/js/app.js?v=30";
 
     // Deteksi nama ganda agar datalist selalu menampilkan kelas & ID akun yang berbeda
     const duplicateNameCounts = new Map();
