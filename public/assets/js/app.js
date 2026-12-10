@@ -820,10 +820,17 @@ export function parseAttendancePaste(text, allStudents = [], visibleStudents = n
     let score = null;
     let candidateText = raw;
 
-    // 1. Jika berbentuk kolom (Excel Tab / ; / |)
+    // 1. Jika berbentuk kolom (Excel Tab / ; / | / CSV koma)
+    let cols = null;
     if (/[\t;|]/.test(raw)) {
       const sep = raw.includes("\t") ? "\t" : (raw.includes("|") ? "|" : ";");
-      const cols = raw.split(sep).map(c => c.trim());
+      cols = raw.split(sep).map(c => c.trim());
+    } else if (/[^\d]\s*,|,\s*[^\d\s%]/.test(raw)) {
+      const csvSafe = raw.replace(/(\d+),(\d+)(?=\s*%?\s*(?:$|,))/g, "$1.$2");
+      cols = csvSafe.split(",").map(c => c.trim());
+    }
+
+    if (cols) {
       let scoreColIdx = -1;
       for (let i = cols.length - 1; i >= 0; i--) {
         // Jangan menganggap kolom pertama sebagai nilai jika >= 3 kolom dan kolom pertama nomor urut
@@ -841,10 +848,12 @@ export function parseAttendancePaste(text, allStudents = [], visibleStudents = n
         if (i === 0 && cols.length >= 2 && /^\d{1,3}[.)]?$/.test(col)) return;
         if (col && col !== "-") textParts.push(col);
       });
-      candidateText = textParts.join(" ").trim();
+      candidateText = textParts.join(" ")
+        .replace(/^\s*\d{1,3}(?:[.),\-:]\s+|\s+(?=[A-Za-z]))/, "")
+        .trim();
     } else {
       // 2. Format baris teks bebas / WhatsApp / spasi
-      let rest = raw.replace(/^\s*\d{1,3}(?:[.)\-:]\s*|\s+(?=[A-Za-z]))/, "").trim();
+      let rest = raw.replace(/^\s*\d{1,3}(?:[.),\-:]\s*|\s+(?=[A-Za-z]))/, "").trim();
       const ratioMatch = rest.match(/(?:^|[\s,:;=\-])(\d+\s*\/\s*\d+)\s*$/);
       if (ratioMatch) {
         const sc = extractAttendanceScoreToken(ratioMatch[1]);
